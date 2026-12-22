@@ -1,0 +1,11 @@
+{
+  "name": {
+    "message": "Yukla: video and subtitles"
+  },
+  "about": {
+    "message": "Downloads video, audio and subtitles from almost any site without losing quality, and shows the bitrate of every version."
+  },
+  "best": {
+    "message": "Download in the best quality"
+  }
+}

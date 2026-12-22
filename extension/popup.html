@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Yukla</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <form id="address">
+    <input id="url" type="text" inputmode="url" spellcheck="false" autocomplete="off" aria-label="Video havolasi" placeholder="Havolani qo'ying, bir nechtasi ham bo'ladi">
+    <button class="icon" title="Qayta tekshirish" aria-label="Qayta tekshirish"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 3v4.5h-4.5"/></svg></button>
+  </form>
+  <button id="gear" class="icon" title="Sozlamalar" aria-label="Sozlamalar" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg></button>
+</header>
+
+<main id="work">
+  <section id="info" hidden>
+    <button id="thumb" title="Muqovani yuklab olish" aria-label="Muqovani yuklab olish"><img alt=""></button>
+    <div>
+      <h1 id="title"></h1>
+      <p id="meta"></p>
+      <label id="itemBox" hidden>Video <input id="item" type="number" min="1" value="1"> <span id="itemCount"></span></label>
+    </div>
+  </section>
+  <label id="sourceBox" hidden>Manba <select id="source"></select></label>
+  <section id="live" hidden aria-label="Hozir ijro etilayotgan video">
+    <div><strong id="liveRate"></strong><span id="liveInfo"></span></div>
+    <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true"><polyline id="trace"/></svg>
+    <button id="shot" class="icon" title="Shu kadrni rasm qilib saqlash" aria-label="Shu kadrni rasm qilib saqlash"><svg viewBox="0 0 24 24"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.3"/></svg></button>
+    <button id="pip" class="icon" title="Kichik oynada ko'rish" aria-label="Kichik oynada ko'rish"><svg viewBox="0 0 24 24"><path d="M20 11V5H4v14h7"/><path d="M13.5 14H21v5.5h-7.5z"/></svg></button>
+    <select id="speed" title="Ijro tezligi" aria-label="Ijro tezligi"></select>
+  </section>
+  <div id="stage">
+  <nav id="tabs" role="tablist" class="glass">
+    <button role="tab" data-tab="video">Video</button>
+    <button role="tab" data-tab="audio">Audio</button>
+    <button role="tab" data-tab="subs">Subtitr</button>
+    <button role="tab" data-tab="jobs">Yuklanmalar</button>
+  </nav>
+  <div id="view" role="tabpanel"></div>
+  <footer id="foot" class="glass"></footer>
+  </div>
+</main>
+<main id="settings" hidden>
+  <nav id="setNav" role="tablist" class="glass">
+    <button role="tab" data-page="look">Ko'rinish</button>
+    <button role="tab" data-page="favs">Sevimlilar</button>
+    <button role="tab" data-page="main">Umumiy</button>
+  </nav>
+  <div id="setView" role="tabpanel"></div>
+</main>
+<div id="toast" role="status"></div>
+<script type="module" src="popup.js"></script>
+</body>
+</html>

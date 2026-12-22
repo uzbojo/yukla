@@ -1,0 +1,82 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "short_name": "Yukla",
+  "version": "1.4.0",
+  "description": "__MSG_about__",
+  "default_locale": "en",
+  "minimum_chrome_version": "140",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Yukla"
+  },
+  "side_panel": {
+    "default_path": "popup.html?panel"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "tabs",
+    "webRequest",
+    "webNavigation",
+    "downloads",
+    "storage",
+    "scripting",
+    "cookies",
+    "contextMenus",
+    "nativeMessaging",
+    "notifications",
+    "sidePanel",
+    "fontSettings"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Y"
+      }
+    },
+    "best": {
+      "suggested_key": {
+        "default": "Alt+Shift+Y"
+      },
+      "description": "__MSG_best__"
+    }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlUvlBmQsDorl6TmG8JP6yIp4uAzgTQcWHD9HJPqOr5FntWc2hXRZctcYDZxu+WChy/OatQ0uM+sYN73iVH02OcmOIgDA1Nb1ReLFukLB7f5VF+RZme+JRSj4LUJ7hyDSlXthCqiyVgdKImSQRCVgfVfDzXIYK+LElaRWz3pzRqJaKwweTjm0t3CWhRzlR0fLzDjHoPZe7T6z9IF2LTi8toVKSnQyfYycsYmRzQV0iVbFWxVI5+9oCicnk+nyYjOUu2LtYs4GBLfQ/ZaTwGksFd7UqYiMqoePOKEWcd8KAIsyRLdkFrJkv9OKlf8Y7YVl5Um0YrKjXpD8Sk4OJxws+QIDAQAB",
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "all_frames": true,
+      "run_at": "document_start",
+      "js": [
+        "capture.js"
+      ],
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "all_frames": true,
+      "run_at": "document_start",
+      "js": [
+        "bridge.js"
+      ]
+    }
+  ]
+}
