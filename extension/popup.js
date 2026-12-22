@@ -5,17 +5,20 @@ import { FORMATS, parse, convert, merge } from "./subs.js";
 import { PRESETS, FONTS, look, veilFor } from "./themes.js";
 import { glass, reshape } from "./glass.js";
 import { tabbar } from "./lens.js";
+import { place, readHad } from "./had.js";
+import { clipsButton, clipsOpen, clipsView, findClips } from "./clips.js"; // like shelf.js below
+import { BOOKS, bookLine, explainBook, look as lookAt, mangaView, picsView } from "./shelf.js"; // it uses this file too: only when called, never while loading
 
 const $ = (id) => document.getElementById(id);
 /** Build an element. Text always goes in as text, never as HTML. */
-function h(tag, props = {}, ...kids) {
+export function h(tag, props = {}, ...kids) {
   const [name, ...cls] = tag.split(".");
   const el = Object.assign(document.createElement(name), props);
   if (cls.length) el.className = cls.join(" ");
   el.append(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
   return el;
 }
-async function ask(t, data = {}) {
+export async function ask(t, data = {}) {
   const r = await chrome.runtime.sendMessage({ t, ...data });
   if (!r) throw new Error("Native host has exited.");
   if (r.error) throw new Error(r.error);
@@ -27,13 +30,14 @@ document.body.classList.toggle("panel", panel);
 document.body.classList.toggle("mobile", MOBILE);
 const BARS = { "H.264": "--h264", VP9: "--vp9", VP8: "--vp9", AV1: "--av1", "H.265": "--h265", OPUS: "--vp9", AAC: "--h264" };
 
-let tab, settings, found = [], jobs = [];
-let view = "video", settleTabs, settleSettings;
+export let tab, settings, view = "video", had = new Set(); // had: what was downloaded before, see had.js
+let found = [], jobs = [];
+let settleTabs, settleSettings;
 let src = null, info = null, failure = null, loading = false, asking = false, run = 0; // asking: the downloader is still at it, though something may be shown already
 let pick = {}; // chosen rows: {video, audio}, byHand once the user chose the video; ticks in the subtitle list: {subs: Map key -> language, formats}
-let extra = { lang: "", subs: undefined, from: "", to: "", playlist: false, open: false };
+let extra = { lang: "", subs: undefined, from: "", to: "", playlist: false, parts: false, open: false };
 let allLangs = false; // short list first
-let subQuery = "", preview = "", busy = "";
+let subQuery = "", preview = null, lineQuery = "", busy = ""; // preview: the lines of the track being read
 let live = []; // subtitles read from the player's own text tracks: {key, name, lang, cues, upTo}
 const peeked = new Map(); // subtitle key -> first words, or false when it is not a subtitle
 const cueCache = new Map();
@@ -49,10 +53,10 @@ async function loadFrom(next, { fresh = false, auto = false } = {}) {
   const mine = ++run;
   // Going on with the stream that is already shown keeps the list and the choices.
   const shown = info?.quick && next.url === info.quick.url && info;
-  src = next; info = shown || null; failure = null; loading = !shown; asking = false; preview = "";
+  src = next; info = shown || null; failure = null; loading = !shown; asking = false; preview = null;
   if (!shown) {
     pick = {}; allLangs = false;
-    Object.assign(extra, { lang: "", subs: undefined, from: "", to: "", playlist: false });
+    Object.assign(extra, { lang: "", subs: undefined, from: "", to: "", playlist: false, parts: false });
   }
   $("url").value = src.url;
   render();
@@ -130,7 +134,7 @@ async function readPage() {
 }
 /** Collect the video from the page's player. row is null when the site is unknown. */
 function record(row, opts, label) {
-  return ask("download", { req: { src: { url: tab.url }, capture: true, tabId: tab.id, height: row?.level || 0, label, title: title(), thumbnail: "", opts: { ...opts, title: title() } } }).then(() => { view = "jobs"; render(); });
+  return ask("download", { req: { src: { url: tab.url }, capture: true, tabId: tab.id, height: row?.level || 0, label, title: title(), thumbnail: "", opts: { ...opts, title: named() } } }).then(() => { view = "jobs"; render(); });
 }
 
 function title() {
@@ -139,15 +143,19 @@ function title() {
   if (src?.stream || !info?.title || info.title.replace(/ \(\d+\)$/, "") === page) return page || info?.title || "Video";
   return info.title;
 }
+/** The name for the files, with the author when the user wants that. */
+const named = () => (settings.author && info?.uploader && !title().includes(info.uploader) ? `${info.uploader} - ${title()}` : title());
 const hasPlaylist = () => /[?&]list=/.test(src?.url || "") || info?.count > 1;
 
 // ---- rendering ----
 
-function render() {
+export const show = (v) => { view = v; render(); };
+export function render() {
+  document.body.dataset.view = view;
   $("info").hidden = !info;
   if (info) {
     $("title").textContent = title();
-    $("meta").textContent = [info.uploader, info.live ? T`jonli efir` : info.duration && m.fmtTime(info.duration)].filter(Boolean).join(", ");
+    $("meta").textContent = [info.uploader, info.live ? T`jonli efir` : info.duration && m.fmtTime(info.duration), src && had.has(place((src.auto && tab?.url) || src.url)) && T`avval yuklangan`].filter(Boolean).join(", ");
     const ok = /^https?:/.test(info.thumbnail);
     $("thumb").hidden = !ok;
     if (ok) $("thumb").firstElementChild.src = info.thumbnail;
@@ -162,16 +170,17 @@ function render() {
     b.setAttribute("aria-selected", b.dataset.tab === view);
     b.tabIndex = b.dataset.tab === view ? 0 : -1;
   }
-  const active = jobs.filter((j) => ["running", "post", "queued"].includes(j.state)).length;
-  document.querySelector('[data-tab="jobs"]').textContent = active ? `${T`Yuklanmalar`} ${active}` : T`Yuklanmalar`;
+  count();
   const scroll = $("view").scrollTop, focused = document.activeElement?.id;
   settleTabs?.();
-  const [body, foot] = { video: videoView, audio: audioView, subs: subsView, jobs: jobsView }[view]();
-  $("view").replaceChildren(...[body].flat().filter(Boolean));
+  const [body, foot] = { video: videoView, audio: audioView, subs: subsView, manga: mangaView, pics: picsView, jobs: jobsView }[view]();
+  $("view").replaceChildren(...[body].flat(3).filter(Boolean));
   $("foot").replaceChildren(...[foot || []].flat().filter(Boolean));
   $("view").scrollTop = scroll;
   if (focused && document.activeElement?.id !== focused) $(focused)?.focus({ preventScroll: true });
 }
+
+const count = () => { $("active").textContent = jobs.filter((j) => ["running", "post", "queued"].includes(j.state)).length || ""; };
 
 function renderSources() {
   const list = streams();
@@ -225,23 +234,29 @@ function chips(name, options, value, onPick) {
   return h("div.chips", { role: "radiogroup", ariaLabel: T`Format` }, options.map(([v, label, off, why]) =>
     h("label", { title: off ? why : "" }, h("input", { type: "radio", name, value: v, checked: v === value, disabled: !!off, onchange: () => onPick(v) }), h("span", { textContent: label }))));
 }
-function icon(d) {
+export function icon(d) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS(svg.namespaceURI, "path");
   svg.setAttribute("viewBox", "0 0 24 24"); path.setAttribute("d", d); svg.append(path);
   return svg;
 }
-const option = (value, textContent, current) => h("option", { value, textContent, selected: value === current });
+export const option = (value, textContent, current) => h("option", { value, textContent, selected: value === current });
 
 /** One download button per favourite format: the first is the main one. */
-const goButtons = (list) => h("div.row", {}, list.map(([label, small, onclick], i) => h(i ? "button.go.second" : "button.go", { onclick }, label, small && h("small", { textContent: small }))));
+export const goButtons = (list) => h("div.row", {}, list.map(([label, small, onclick, off], i) => h(i ? "button.go.second" : "button.go", { onclick, disabled: !!off }, label, small && h("small", { textContent: small }))));
 
 function videoView() {
+  if (clipsOpen()) return clipsView();
+  const [body, foot] = videoList(), more = clipsButton();
+  return [info && !(info.count > 1) ? [body, more] : [more, body], foot]; // on the page of a playlist its list comes first
+}
+function videoList() {
   const sorted = info && m.sortVideo(info.formats, "quality");
   if (!sorted) return [status()];
   if (!sorted.length) return [h("div.empty", {}, h("strong", { textContent: info.formats.some((f) => f.has_drm) ? T`Bu video DRM bilan himoyalangan. Uni yuklab bo'lmaydi.` : T`Bu yerda faqat audio bor. Audio bo'limiga o'ting.` }))];
   const short = m.compact(sorted, settings.favVideo[0]);
   pick.video ||= m.preferred(short, Number(settings.limit));
   const f = pick.video;
+  const chapters = info.chapters || [];
   const full = settings.allRows || !short.includes(f);
   const list = full ? m.sortVideo(info.formats, settings.sort, info.duration) : short;
   const top = Math.max(...list.map(m.kbps), 1);
@@ -260,9 +275,10 @@ function videoView() {
   if (!favs.length) favs.push(can.includes("mp4") ? "mp4" : "mkv");
   const get = async (c) => {
     if (asking && settings.withSubs) { toast(T`Subtitrlar izlanmoqda`, 20000); await settled; toast(T`Yuklash boshlandi`); } // the quick list may not know them yet
+    if (settings.sponsor && onYouTube() || extra.parts) if (!await upToDate()) return null;
     const f = pick.video;
     const side = Math.min(f.width || 1e5, f.height || 1e5);
-    return start({ format: extra.playlist ? m.bestSpec(side < 1e5 ? side : 0, c) : m.videoSpec(f, c, extra.lang), container: c, playlist: extra.playlist, tag: info.page ? "auto" : tagOf(f), want: { height: f.height, kbps: m.kbps(f), lang: extra.lang }, ...await subOpts() }, `${m.quality(f)} ${c.toUpperCase()}`);
+    return start({ format: extra.playlist ? m.bestSpec(side < 1e5 ? side : 0, c) : m.videoSpec(f, c, extra.lang), container: c, playlist: extra.playlist, parts: extra.parts && !MOBILE, tag: info.page ? "auto" : tagOf(f), want: { height: f.height, kbps: m.kbps(f), lang: extra.lang }, ...await subOpts() }, `${m.quality(f)} ${c.toUpperCase()}`);
   };
   const others = ["mp4", "mkv", "webm", "mov"].filter((c) => can.includes(c) && !favs.includes(c));
   const langs = [...new Set(info.formats.filter(m.isAudio).map((a) => a.language).filter(Boolean))];
@@ -271,7 +287,14 @@ function videoView() {
   const more = h("details", { open: extra.open, ontoggle: (e) => { extra.open = e.target.open; } }, h("summary", { textContent: T`Boshqa format, kesish, subtitr` }),
     h("div.extra", {},
       others.length > 0 && [h("span", { textContent: T`Format` }), h("div.row", {}, others.map((c) => h("button.plain", { textContent: c.toUpperCase(), onclick: () => get(c) })))],
-      [h("span", { textContent: T`Kesib olish` }), h("div.pair", {}, time("from", T`boshi, 0:30`), time("to", T`oxiri, 1:45`))],
+      [h("span", { textContent: T`Kesib olish` }), h("div.pair", {}, time("from", T`boshi, 0:30`), here("from", T`Boshi: videoning hozirgi joyi`), time("to", T`oxiri, 1:45`), here("to", T`Oxiri: videoning hozirgi joyi`))],
+      chapters.length > 1 && [h("span", { textContent: T`Bob` }), h("select", { ariaLabel: T`Bob`, onchange: (e) => {
+        const i = e.target.value === "" ? -1 : Number(e.target.value), end = chapters[i + 1]?.start_time;
+        Object.assign(extra, { from: i < 0 ? "" : clock(chapters[i].start_time), to: i < 0 || end === undefined ? "" : clock(end) });
+        render();
+      } }, option("", T`Butun video`, null), chapters.map((c, i) => h("option", { value: i, textContent: `${m.fmtTime(c.start_time)} ${c.title}`, selected: extra.from === clock(c.start_time) && extra.to === (chapters[i + 1] ? clock(chapters[i + 1].start_time) : "") })))],
+      chapters.length > 1 && !MOBILE && [h("span", { textContent: T`Boblarga bo'lish` }), h("label", { title: T`To'liq video ham, papkada har bir bob ham alohida fayl bo'ladi` }, h("input", { type: "checkbox", checked: extra.parts, onchange: (e) => { extra.parts = e.target.checked; } }), ` ${T`har bir bob alohida faylga`}`)],
+      onYouTube() && !MOBILE && [h("span", { textContent: T`Homiy reklamasi` }), h("label", { title: T`Video ichidagi homiylik va obuna chaqiriqlari kesib tashlanadi. Joylari SponsorBlock bazasidan olinadi.` }, h("input", { type: "checkbox", checked: settings.sponsor, onchange: (e) => setting("sponsor", e.target.checked) }), ` ${T`kesib tashlansin`}`)],
       langs.length > 1 && [h("span", { textContent: T`Audio tili` }), h("select", { ariaLabel: T`Audio tili`, onchange: (e) => { extra.lang = e.target.value; } }, option("", T`Asl til`, extra.lang), langs.map((l) => option(l, langName(l), extra.lang)))],
       subs.length > 0 && [h("span", { textContent: T`Ichiga subtitr` }), ticks(T`Video ichiga subtitr`, [...new Set([...favSubs(subs), ...embedded(subs)])].map((s) => [s, s.name]), embedded(subs), (list) => { extra.subs = marks(list); render(); }, [T`Boshqa til`, subs.map((s) => [s, s.name])])],
       hasPlaylist() && !MOBILE && [h("span", { textContent: T`Pleylist` }), h("label", {}, h("input", { type: "checkbox", checked: extra.playlist, onchange: (e) => { extra.playlist = e.target.checked; render(); } }), ` ${T`hammasini yuklash`}`)]));
@@ -279,6 +302,41 @@ function videoView() {
   return [body, [
     goButtons(favs.map((c, i) => [i ? c.toUpperCase() : extra.playlist ? T`Pleylist, ${m.quality(f)} gacha, ${c.toUpperCase()}` : T`${`${tr(m.quality(f))} ${c.toUpperCase()}`} yuklash`, !i && !extra.playlist && size, () => get(c)])),
     more]];
+}
+const clock = (s) => (Number.isInteger(s) ? m.fmtTime(s) : String(Math.round(s * 10) / 10));
+const onYouTube = () => /^https:\/\/([\w-]+\.)?(youtube\.com|youtu\.be)\//.test(src?.url || "");
+/** Helpers built before 1.7 leave out silently what they do not know, so ask first. */
+let helperAge;
+async function upToDate() {
+  if (MOBILE) return true;
+  const r = await (helperAge ||= ask("hello")).catch(() => { helperAge = null; });
+  if (!r || r.version >= 2) return true; // without any helper the download itself says so
+  helperAge = null;
+  toast(T`Bu imkoniyat uchun INSTALL.bat faylini yana bir marta ishga tushiring.`, 8000);
+  return false;
+}
+/** Read from the page's largest video, paused or not. */
+const watched = async () => (await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: sample, args: [true] }).catch(() => [])).map((x) => x.result).filter(Boolean).sort((a, b) => b.w - a.w)[0];
+const here = (key, label) => h("button.icon", { title: label, ariaLabel: label, onclick: async () => {
+  const v = await watched();
+  if (!v) return toast(T`Sahifada video topilmadi`);
+  extra[key] = clock(Math.round(v.t * 10) / 10);
+  render();
+} }, icon("M12 21c4-4 6.500-7 6.500-10.500a6.500 6.500 0 1 0-13 0C5.500 14 8 17 12 21zM12 10.500h.01"));
+/** Runs inside the page. */
+function jump(t) {
+  const v = [...document.querySelectorAll("video")].filter((x) => x.videoWidth).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+  if (v) v.currentTime = t;
+  return !!v;
+}
+async function goTo(t) {
+  const r = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: jump, args: [t] }).catch(() => []);
+  if (r.some((x) => x.result)) mark(t); else toast(T`Sahifada video topilmadi`);
+}
+/** Show which line is being said. */
+function mark(t) {
+  const i = preview ? preview.findLastIndex((c) => c.start <= t + 0.05) : -1, now = document.querySelector(".line.now"), next = document.getElementById(`line-${i}`);
+  if (now !== next) { now?.classList.remove("now"); next?.classList.add("now"); }
 }
 const tagOf = (f) => `${m.quality(f)}${m.kbps(f) ? ` ${Math.round(m.kbps(f))}k` : ""}`;
 const marks = (list) => new Map(list.map((s) => [s.key, s.lang]));
@@ -324,7 +382,7 @@ const intl = (l) => new Intl.DisplayNames([l], { type: "language", fallback: "no
 const english = intl("en");
 const UZ = { uz: "O'zbek", en: "Ingliz", ru: "Rus", tr: "Turk", kk: "Qozoq", ky: "Qirg'iz", tg: "Tojik", tk: "Turkman", az: "Ozarbayjon", kaa: "Qoraqalpoq", fa: "Fors", ar: "Arab", hi: "Hind", ur: "Urdu", zh: "Xitoy", ja: "Yapon", ko: "Koreys", de: "Nemis", fr: "Fransuz", es: "Ispan", pt: "Portugal", it: "Italyan", uk: "Ukrain", pl: "Polyak", nl: "Golland", id: "Indonez", ms: "Malay", vi: "Vyetnam", th: "Tay", he: "Ivrit", el: "Yunon", cs: "Chex", sv: "Shved", ro: "Rumin", hu: "Venger", fi: "Fin", da: "Dan", no: "Norveg", bg: "Bolgar", sr: "Serb", ka: "Gruzin", hy: "Arman", bn: "Bengal", ta: "Tamil", mn: "Mo'g'ul" };
 /** A language's name in the interface language. Chrome has no Uzbek names for most, hence the table. */
-function langName(l) {
+export function langName(l) {
   const uz = document.documentElement.lang === "uz";
   if (uz && UZ[l]) return UZ[l];
   const [base, ...rest] = l.split("-");
@@ -419,7 +477,7 @@ function subsView() {
         const [a, b] = [await cues(first), await cues(second)];
         await saveSub({ lang: `${first.lang || first.name}+${second.lang || second.name}` }, merge(a, b), formats[0]);
       }) }),
-      h("button.more", { textContent: T`Ko'rish`, disabled: off, onclick: use(async () => { preview = head(await cues(first), formats[0]); }) }),
+      h("button.more", { textContent: T`Ko'rish`, disabled: off, onclick: use(async () => { preview = await cues(first); lineQuery = ""; }) }),
       h("button.more", { textContent: T`Nusxalash`, disabled: off, onclick: use(async () => { await navigator.clipboard.writeText(convert(await cues(first), formats[0])); toast(T`Nusxalandi`); }) }));
   const list = [
     h("div.bar-top", {}, h("span", { textContent: on.length ? T`Tanlandi: ${on.length}` : T`Kerakli tillarni belgilang` }), tools,
@@ -429,16 +487,25 @@ function subsView() {
     open && [search, rows]];
 
   const label = (k) => tr(FORMATS[k][0]);
-  return [[preview && h("div.bar-top", {}, h("span", { textContent: first?.name }), h("button.plain", { textContent: T`Ro'yxatga qaytish`, onclick: () => { preview = ""; render(); } })), preview ? h("pre", { textContent: preview }) : list].flat(3), [
+  return [preview ? transcript(first?.name) : list.flat(3), [
     ticks(T`Subtitr formatlari`, [...new Set([...settings.favSubs, ...formats])].map((k) => [k, label(k)]), formats, (l) => { pick.formats = l; render(); }, [T`Boshqa format`, Object.keys(FORMATS).map((k) => [k, label(k)])]),
     h("button.go", { disabled: off, textContent: busy || (on.length ? formats.length ? T`Yuklash` : T`Format tanlang` : T`Til tanlang`), onclick: use(() => saveAll(on)) },
       !off && h("small", { textContent: `${on.length > 2 ? T`${on.length} ta til` : on.map((s) => s.name).join(", ")}, ${names}` }))]];
 }
 function saveSub(s, c, k) {
   const [, ext, mime] = FORMATS[k];
-  return save(URL.createObjectURL(new Blob([convert(c, k)], { type: mime })), `${title()}.${s.lang || s.name}${k === "timed" ? ".timed" : ""}.${ext}`);
+  return save(URL.createObjectURL(new Blob([convert(c, k)], { type: mime })), `${named()}.${s.lang || s.name}${k === "timed" ? ".timed" : ""}.${ext}`);
 }
-const head = (c, k) => { const t = convert(c.slice(0, 200), k); return c.length > 200 ? `${t}\n… ${T`yana ${c.length - 200} ta satr`}` : t; };
+/** The text of a track, to search in and to move the video with. */
+function transcript(name) {
+  const lines = preview.map((c, i) => h("button.line", { id: `line-${i}`, title: T`Videoni shu joyga o'tkazish`, onclick: () => goTo(c.start) }, h("small", { textContent: m.fmtTime(c.start) }), h("span", { textContent: c.text.replace(/\n/g, " ") })));
+  const none = h("p.muted.gap", { textContent: T`Topilmadi`, hidden: true });
+  const filter = () => { let n = 0; lines.forEach((l, i) => { l.hidden = !preview[i].text.toLowerCase().includes(lineQuery); if (!l.hidden) n++; }); none.hidden = n > 0; };
+  filter();
+  if (last) queueMicrotask(() => mark(last.t));
+  return [h("div.bar-top.tools", {}, h("button.more", { textContent: T`Orqaga`, onclick: () => { preview = null; render(); } }),
+    h("input.field", { id: "lineQuery", type: "search", value: lineQuery, placeholder: T`${name || ""}: matn ichidan qidirish`, ariaLabel: T`Matn ichidan qidirish`, oninput: (e) => { lineQuery = e.target.value.toLowerCase(); filter(); } })), h("div", {}, lines), none];
+}
 const subError = (e) => (/^SUB:/.test(e.message) ? e.message.slice(4) : /429/.test(e.message) ? T`Sayt so'rovni chekladi. Pleyerda subtitrni yoqing, keyin "sahifadan" belgili qatorni tanlang.` : m.explain(e.message).text);
 
 async function cues(s) {
@@ -479,33 +546,43 @@ async function fetchText(url) {
   return x.result;
 }
 
+const SORTS = { video: "M4 5h16v14H4zM10 9l5 3-5 3z", audio: "M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0", manga: "M12 6c-2-1.6-5-2-8-1.500v13c3-.5 6-.1 8 1.500 2-1.600 5-2 8-1.500v-13c-3-.5-6-.1-8 1.500zM12 6v13", pics: "M4 5h16v14H4zM4 16l4.500-4.500 4 4 2.500-2.500 5 5M15.500 9.500h.01" };
+const LONGEST = 50;
 function jobsView() {
   if (!jobs.length) return [h("div.empty", {}, h("strong", { textContent: T`Hali hech narsa yuklanmagan` }), h("p.muted", { textContent: MOBILE ? T`Sahifadagi videoga bir marta tegsangiz, yuklash tugmasi chiqadi.` : T`Alt+Shift+Y tugmasi sahifadagi videoni darhol eng yuqori sifatda yuklaydi.` }))];
   const act = (textContent, t, data) => h("button.plain", { textContent, onclick: () => ask(t, data).catch((e) => toast(m.explain(e.message).text)) });
-  const rows = jobs.map((j) => {
+  // What is running comes first, then the queue in its order. A long list would only slow the window down.
+  const rank = (j) => (["running", "post"].includes(j.state) ? 0 : j.state === "queued" ? 1 : 2);
+  const order = [...jobs.filter((j) => rank(j) < 2).reverse().sort((a, b) => rank(a) - rank(b)), ...jobs.filter((j) => rank(j) === 2)];
+  const busyOnes = jobs.filter((j) => rank(j) < 2), failed = jobs.filter((j) => j.state === "error");
+  // Those that wait are cancelled first, or each one stopped would let the next one start.
+  const all = (list, t) => async () => { for (const j of list) await ask(t, { id: j.id }).catch((e) => toast(m.explain(e.message).text)); };
+  const tools = (busyOnes.length > 2 || failed.length > 1) && h("div.row.gap", {},
+    busyOnes.length > 2 && h("button.plain", { textContent: T`Hammasini bekor qilish`, onclick: all([...busyOnes].sort((a, b) => rank(b) - rank(a)), "cancel") }),
+    failed.length > 1 && h("button.plain", { textContent: T`Xatolarni qayta urinish (${failed.length})`, onclick: all([...failed].reverse(), "retry") }));
+  const rows = order.slice(0, LONGEST).map((j) => {
     const pct = j.frags ? (j.frag / j.frags) * 100 : j.total ? Math.min(100, (j.done / j.total) * 100) : 0; // segment counts beat a guessed size
-    const err = j.state === "error" && (j.raw ? m.explain(j.raw) : { text: tr(j.error), fix: "" });
+    const err = j.state === "error" && (j.raw ? j.book ? { text: explainBook(j.raw), fix: "" } : m.explain(j.raw) : { text: tr(j.error), fix: "" });
     const line = {
       queued: T`Navbatda`,
-      running: j.done ? `${j.audio ? "Audio" : "Video"}: ${pct ? `${pct.toFixed(0)}%, ` : ""}${m.fmtSize(j.done)}${j.speed ? `, ${m.fmtSize(j.speed)}/s` : ""}${j.eta ? `, ${T`${m.fmtTime(j.eta)} qoldi`}` : ""}` : T`Boshlanmoqda`,
-      post: T`Birlashtirilmoqda`,
+      running: j.book ? `${bookLine(j)}${j.done ? `, ${m.fmtSize(j.done)}` : ""}${j.speed ? `, ${m.fmtSize(j.speed)}/s` : ""}` : j.done ? `${j.audio ? "Audio" : "Video"}: ${pct ? `${pct.toFixed(0)}%, ` : ""}${m.fmtSize(j.done)}${j.speed ? `, ${m.fmtSize(j.speed)}/s` : ""}${j.eta ? `, ${T`${m.fmtTime(j.eta)} qoldi`}` : ""}` : T`Boshlanmoqda`,
+      post: j.book ? T`Fayl yig'ilmoqda` : T`Birlashtirilmoqda`,
       done: `${T`Tayyor`}${j.files > 1 ? `, ${T`${j.files} ta fayl`}` : j.size ? `, ${m.fmtSize(j.size)}` : ""}${j.warning ? `. ${T`Ogohlantirish`}: ${j.warning}` : ""}`,
       cancelled: T`Bekor qilindi`,
     }[j.state];
     const bar = ["running", "post"].includes(j.state) && h("progress", { max: 100, ariaLabel: T`Yuklanish` });
     if (bar && pct && j.state === "running") bar.value = pct;
-    return h("div.job", {}, h("b", { textContent: j.title || j.src.url }),
-      h("span.muted", { textContent: j.label }), j.note && j.state !== "done" && h("span.muted", { textContent: tr(j.note) }), bar,
+    return h(`div.job.${j.state}`, {}, h("i.sort", { ariaHidden: "true" }, icon(SORTS[j.book ? j.book.kind : j.opts.audioOnly ? "audio" : "video"])), h("div", {}, h("b", { textContent: j.title || j.src.url }), h("span.muted", { textContent: j.label })), j.note && j.state !== "done" && h("span.muted", { textContent: tr(j.note) }), bar,
       err ? h("span.bad", { textContent: err.text }) : h("span.num", { textContent: line }),
       err && j.raw && h("span.muted.raw", { textContent: j.raw }),
       h("div.row", {},
         ["running", "queued", "post"].includes(j.state) && act(T`Bekor qilish`, "cancel", { id: j.id }),
         j.state === "done" && MOBILE && h("button.plain", { textContent: T`Ochish`, onclick: async () => { try { await chrome.downloads.open(j.download); } catch { toast(T`Fayl telefonning Yuklanmalar papkasida: ${j.file}`, 8000); } } }),
-        j.state === "done" && !MOBILE && [act(T`Ochish`, "open", { path: j.file }), act(T`Papkada ko'rsatish`, "reveal", { path: j.file })],
+        j.state === "done" && !MOBILE && [act(T`Ochish`, "open", { path: j.file, download: j.download }), act(T`Papkada ko'rsatish`, "reveal", { path: j.file, download: j.download })],
         err && fixButtons(err.fix, () => ask("retry", { id: j.id, cookies: true })),
         ["error", "cancelled"].includes(j.state) && act(T`Qayta urinish`, "retry", { id: j.id })));
   });
-  return [rows, h("button.plain", { textContent: T`Tugaganlarni ro'yxatdan olib tashlash`, onclick: () => ask("clearJobs") })];
+  return [[tools, rows, order.length > LONGEST && h("p.muted.gap", { textContent: T`Yana ${order.length - LONGEST} ta` })], h("button.plain", { textContent: T`Tugaganlarni ro'yxatdan olib tashlash`, onclick: () => ask("clearJobs") })];
 }
 
 // ---- actions ----
@@ -518,7 +595,7 @@ async function start(opts, label) {
     if ((opts.subLang || opts.subsText?.length) && (from !== "" || to !== "")) return toast(T`Kesilgan videoga subtitr joylab bo'lmaydi. Uni Subtitr bo'limidan alohida yuklang.`);
     Object.assign(opts, { from, to });
   }
-  const t = title();
+  const t = named();
   // The video of the open tab has other ways to it when the site refuses the helper. background.js picks them.
   const source = info?.quick || src, fallback = source.url === tab?.url || !!source.auto;
   if (MOBILE) Object.assign(opts, { artist: info?.uploader, cover: info?.thumbnail });
@@ -536,7 +613,7 @@ async function save(url, name) {
     toast(T`Saqlab bo'lmadi: ${e.message}`); }
 }
 
-async function setting(key, value) {
+export async function setting(key, value) {
   settings[key] = value;
   await chrome.storage.local.set({ settings });
   applyTheme();
@@ -594,7 +671,7 @@ async function update() {
   try { await ask("update"); toast(T`Yuklagich yangi. Qayta urinib ko'ring.`); } catch (e) { toast(T`Yangilab bo'lmadi: ${e.message}`); }
 }
 let hide;
-function toast(text, ms = 4000) {
+export function toast(text, ms = 4000) {
   $("toast").textContent = text;
   $("toast").classList.add("on");
   clearTimeout(hide);
@@ -630,7 +707,7 @@ function editTheme(change, done) {
 function renderSettings() {
   const scroll = $("setView").scrollTop;
   const focused = document.activeElement?.id;
-  const pickOne = (key, list, num, label = key) => h("select", { ariaLabel: label, onchange: (e) => setting(key, num ? Number(e.target.value) : e.target.value) }, list.map(([v, t]) => option(v, t, String(settings[key]))));
+  const pickOne = (key, list, num, label = key) => h("select", { ariaLabel: label, onchange: (e) => setting(key, num ? Number(e.target.value) : typeof settings[key] === "boolean" ? e.target.value === "true" : e.target.value) }, list.map(([v, t]) => option(v, t, String(settings[key]))));
   const check = (key, label) => h("input", { type: "checkbox", ariaLabel: label, checked: settings[key], onchange: (e) => setting(key, e.target.checked) });
   const row = (label, control, note) => h("div.set", {}, h("span", { textContent: label }), control, note && h("span.muted", { textContent: note }));
   const t = applyTheme();
@@ -643,6 +720,7 @@ function renderSettings() {
   const slide = (key, min, max, label) => h("input", { type: "range", min, max, value: Math.max(min, settings[key]), ariaLabel: label,
     oninput: (e) => { settings[key] = Number(e.target.value); applyTheme(); }, onchange: (e) => setting(key, Number(e.target.value)) });
   const file = h("input", { type: "file", accept: "image/*", hidden: true, onchange: (e) => setPicture(e.target.files[0]).catch((x) => toast(x.message)) });
+  const books = Object.entries(BOOKS).map(([k, x]) => [k, typeof x === "function" ? x() : x]);
   const card = (...rows) => h("div.card", {}, rows);
   const back = { cover: T`Video muqovasi`, none: T`Mavzu rangi`, image: T`O'z rasmim` };
 
@@ -687,18 +765,25 @@ function renderSettings() {
       card(h("div.set", {}, h("span", { textContent: T`Video formatlari` }), favourites("favVideo", [["mp4", "MP4"], ["mkv", "MKV"], ["webm", "WEBM"], ["mov", "MOV"]]),
         h("span.muted", { textContent: T`MP4 hamma joyda ochiladi. MKV eng yuqori bitreytli audioni ham oladi.` })),
       h("div.set", {}, h("span", { textContent: T`Audio formatlari` }), favourites("favAudio", [["best", T`Asl holida`], ["mp3", "MP3"], ["m4a", "M4A"], ["opus", "Opus"], ["flac", "FLAC"], ["wav", "WAV"]]))),
+      card(h("div.set", {}, h("span", { textContent: T`Manga formatlari` }), favourites("favBook", books),
+        h("span.muted", { textContent: T`CBZ manga o'qish dasturlari uchun, EPUB elektron kitob (Kindle) uchun, PDF hamma joyda ochiladi. Rasmlar qayta siqilmaydi.` })),
+      h("div.set", {}, h("span", { textContent: T`Rasm formatlari` }), favourites("favPics", books.filter(([k]) => k !== "epub"))),
+      row(T`Rasm turi`, pickOne("as", [["orig", T`Asl holida`], ["jpg", "JPG"], ["png", "PNG"]], false, T`Rasm turi`), T`Asl holida: sayt bergan fayl o'zgarishsiz saqlanadi.`)),
       card(row(T`Oldindan tanlanadigan sifat`, pickOne("limit", [["0", T`Eng yuqori`], ...["2160", "1440", "1080", "720", "480"].map((q) => [q, T`${q}p gacha`])], false, T`Oldindan tanlanadigan sifat`)),
       row(T`Video ichiga sevimli subtitrlar qo'shilsin`, check("withSubs", T`Video ichiga subtitr`)))],
 
     main: () => [
       card(row(T`Interfeys tili`, h("select", { ariaLabel: "Language", onchange: (e) => setting("ui", e.target.value) }, [["auto", T`Brauzer tili`], ["uz", "O'zbekcha"], ["en", "English"], ["ru", "Русский"]].map(([v, x]) => option(v, x, settings.ui))))),
       card(!MOBILE && row(T`Saqlash papkasi`, h("button.plain", { textContent: T`Tanlash`, onclick: async () => { try { const r = await ask("pickFolder"); if (r.folder) setting("folder", r.folder); } catch (e) { toast(m.explain(e.message).text); } } }), settings.folder || T`Brauzerdagi Yuklanmalar papkasi`),
+      row(T`Fayl nomi`, pickOne("author", [["false", T`Video nomi`], ["true", T`Muallif - Video nomi`]], false, T`Fayl nomi`)),
       row(T`Faylga nom, muallif, sana va muqova yozilsin`, check("metadata", T`Faylga nom, muallif, sana va muqova yozilsin`)),
       !MOBILE && row(T`Rad etilsa, brauzer sessiyasi bilan urinsin`, check("session", T`Brauzer sessiyasi`), T`Parol so'ralmaydi. Saytning cookie'lari faqat kompyuteringizdagi yordamchiga beriladi va ish tugagach o'chiriladi. YouTube'da ishlatilmaydi.`)),
       card(row(T`Video ustida yuklash tugmasi`, check("button", T`Video ustida yuklash tugmasi`), MOBILE ? T`Videoga tegilganda chiqadi va eng yuqori sifatda yuklaydi. Ochiq sahifalarni yangilang.` : T`Sichqoncha video ustiga kelganda chiqadi va eng yuqori sifatda yuklaydi. Ochiq sahifalarni yangilang.`),
       !MOBILE && row(T`Yon panelda ochilsin`, check("panel", T`Yon panel`), T`Panel sahifa bilan yonma-yon turadi va o'zi yopilmaydi.`)),
+      card(!MOBILE && row(T`Tezlik chegarasi`, h("select", { ariaLabel: T`Tezlik chegarasi`, onchange: async (e) => { const v = e.target.value; if (v === "0" || await upToDate()) setting("rate", v); else renderSettings(); } }, [["0", T`Cheklanmagan`], ["500K", "500 KB/s"], ["1M", "1 MB/s"], ["2M", "2 MB/s"], ["5M", "5 MB/s"], ["10M", "10 MB/s"]].map(([v, x]) => option(v, x, settings.rate))), T`Internet boshqalarga ham yetsin desangiz. Bunda videolar navbat bilan yuklanadi.`),
+      row(T`Yuklanganlar belgisi`, h("button.plain", { textContent: T`Tozalash`, disabled: !had.size, onclick: async () => { await chrome.storage.local.remove("had"); had = new Set(); renderSettings(); } }), T`Ro'yxatlarda "yuklangan" deb belgilangan: ${had.size} ta. Bu ma'lumot faqat shu brauzerda turadi.`)),
       !MOBILE && card(row(T`Yuklagich`, h("button.plain", { textContent: T`Yangilash`, onclick: update }), T`Sayt ishlamay qolsa, avval shuni bosing.`)),
-      h("p.muted.gap", { id: "version" })],
+      h("div.about", {}, h("img", { src: "icons/48.png", alt: "" }), h("p.muted", { id: "version" }))],
   };
   for (const b of $("setNav").querySelectorAll("button")) { b.setAttribute("aria-selected", b.dataset.page === page); b.tabIndex = b.dataset.page === page ? 0 : -1; }
   $("setView").replaceChildren(...pages[page]().flat().filter(Boolean));
@@ -740,6 +825,7 @@ async function meter() {
   }
   const turned = !last !== !now;
   last = now;
+  if (now && preview && view === "subs") mark(now.t);
   if (turned && failure && view !== "jobs") render(); // the "download what is playing" button depends on it
 }
 
@@ -834,7 +920,7 @@ async function open() {
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   // Some phone browsers open this window as a tab of its own: then the video is in the tab used before it.
   if (MOBILE && !/^https?:/.test(tab?.url)) tab = (await chrome.tabs.query({})).filter((t) => /^https?:/.test(t.url)).sort((a, b) => (b.lastAccessed || b.id) - (a.lastAccessed || a.id))[0] || tab;
-  settings = await readSettings();
+  [settings, had] = await Promise.all([readSettings(), readHad()]);
   applyTheme();
   const state = await ask("state", { tabId: tab?.id });
   ({ found, jobs } = state);
@@ -847,12 +933,16 @@ async function open() {
   if (settings.back === "image" && !picture) picture = (await chrome.storage.local.get("picture")).picture || "";
   applyTheme();
   trace.length = 0; last = null;
+  const reads = lookAt().catch(() => false); // is it a manga?
   if (!/^https?:/.test(tab?.url)) { src = info = failure = null; loading = false; $("url").value = ""; $("live").hidden = true; return render(); }
   live = [];
   peeked.clear();
   meter(); // now, not a second later: its row pushes the tabs down
   if (run === before) load({ url: tab.url }, { auto: true }); // unless the user already entered a link
+  findClips();
   rescan(); // what it finds comes back as a "found" message
+  if (await reads && view === "video" && !last && !streams().length && run <= before + 1) show("manga");
+  else if (view === "manga" || view === "pics") render();
 }
 
 $("address").onsubmit = (e) => {
@@ -860,6 +950,7 @@ $("address").onsubmit = (e) => {
   let url = $("url").value.trim();
   if (url && !/^https?:\/\//i.test(url)) url = "https://" + url;
   if (!URL.canParse(url)) return toast(T`Havola noto'g'ri. U https:// bilan boshlanadi.`);
+  if (view === "manga" || view === "pics") { lookAt(url).catch((x) => toast(explainBook(x.message))); return render(); }
   load(src?.url === url ? src : { url }, { fresh: true, auto: url === tab?.url });
 };
 $("url").onpaste = (e) => {
@@ -911,6 +1002,7 @@ function wire(nav, pick, body) {
   }
   return tabbar(nav);
 }
+chrome.storage.onChanged.addListener((c) => { if (c.had) had = new Set(c.had.newValue); });
 settleTabs = wire($("tabs"), (b) => { view = b.dataset.tab; render(); }, $("view"));
 settleSettings = wire($("setNav"), (b) => { page = b.dataset.page; renderSettings(); }, $("setView"));
 
@@ -927,7 +1019,7 @@ document.addEventListener("pointerdown", (e) => {
 function listen() {
   const p = chrome.runtime.connect();
   p.onMessage.addListener((x) => {
-    if (x.t === "jobs") { jobs = x.jobs; if (view === "jobs") render(); }
+    if (x.t === "jobs") { jobs = x.jobs; if (view === "jobs") render(); else count(); }
     if (x.t === "found" && x.tabId === tab?.id) {
       found = x.found;
       renderSources();

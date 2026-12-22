@@ -1,6 +1,8 @@
 // Service worker: watches the network for media and subtitles, talks to the native helper, runs the download queue.
-import { T, K } from "./i18n.js";
+import { T, K, uiLang } from "./i18n.js";
 import { BUILD, MOBILE, readSettings as settings } from "./settings.js";
+import { gather, step, press, rest, grab } from "./gather.js";
+import { addHad } from "./had.js";
 import { classify, dedupeKey, bestSpec, explain, nextWay, streams } from "./media.js";
 
 const HOST = "uz.yukla.helper";
@@ -76,8 +78,8 @@ chrome.webNavigation?.onCommitted.addListener((d) => { if (d.frameId === 0) clea
 // Single-page sites change video without a page load.
 chrome.webNavigation?.onHistoryStateUpdated.addListener((d) => { if (d.frameId === 0) ageFound(d.tabId, d.url); });
 chrome.tabs.onRemoved.addListener(clearFound);
-chrome.action.setBadgeBackgroundColor?.({ color: "#C2187A" });
-chrome.action.setBadgeTextColor?.({ color: "#FFFFFF" });
+chrome.action.setBadgeBackgroundColor?.({ color: "#FF9000" });
+chrome.action.setBadgeTextColor?.({ color: "#0E0E0E" });
 
 // ---- native helper ----
 
@@ -124,7 +126,65 @@ function onHelper(m) {
   if (m.ok) c.resolve(c.text ? { ...m, text: c.text } : m);
   else c.reject(new Error(m.error));
   // An open port keeps this worker alive, so let go of it when nothing runs.
-  if (!calls.size) idle = setTimeout(() => { port?.disconnect(); port = null; }, 60000);
+  if (!calls.size) idle = setTimeout(() => { if (MOBILE && books.size) return; port?.disconnect(); port = null; }, 60000); // on phones the same page also makes the books
+}
+
+// ---- chapters and pictures, see book.js ----
+
+const books = new Map(); // job id -> {resolve, reject, onEvent}
+let bookPort = null, bookUp, bookIdle;
+async function bookPage() {
+  clearTimeout(bookIdle);
+  if (bookPort) return bookPort;
+  const up = new Promise((ok, no) => { bookUp = ok; setTimeout(() => no(new Error("The page for books did not start")), 20000); });
+  up.catch(() => {});
+  if (MOBILE) { await helper("hello"); return bookPort || up; }
+  await chrome.offscreen.closeDocument().catch(() => {}); // left by a worker that was stopped
+  await chrome.offscreen.createDocument({ url: "book.html", reasons: ["DOM_PARSER", "BLOBS"], justification: "Reads the pages of a chapter and packs them into one file" });
+  return up;
+}
+function onBook(p) {
+  bookPort = p;
+  p.onMessage.addListener((m) => {
+    const b = books.get(m.id);
+    if (!b) return;
+    if (m.event) return b.onEvent(m);
+    books.delete(m.id);
+    if (m.ok) b.resolve(m.result); else b.reject(Object.assign(new Error(m.error), { last: m.result }));
+    if (books.size) return;
+    if (MOBILE) helper("hello").catch(() => {}); // starts its idle time again
+    else bookIdle = setTimeout(() => chrome.offscreen.closeDocument().catch(() => {}), 60000);
+  });
+  p.onDisconnect.addListener(() => { if (bookPort === p) bookPort = null; for (const b of books.values()) b.reject(new Error("CLOSED")); books.clear(); });
+  bookUp?.(p);
+}
+async function makeBook(job) {
+  const p = await bookPage(), { ui } = await settings();
+  const r = await new Promise((resolve, reject) => {
+    books.set(job.id, { resolve, reject, onEvent: (e) => {
+      if (e.event === "had") return addHad(e.urls);
+      if (e.event === "chapter") { if (!e.short) addHad([e.url]); job.book.chapters = job.book.chapters.filter((c) => c.url !== e.url); return changed(); } // trying again goes on from here
+      if (e.event !== "book") return;
+      const per = 1 / e.chapters;
+      Object.assign(job, { state: e.post ? "post" : "running", at: { chapter: e.chapter, chapters: e.chapters, page: e.page, pages: e.pages }, frag: ((e.chapter - 1) * per + (e.pages ? (e.page / e.pages) * per : 0)) * 1000, frags: 1000, done: e.done ?? job.done, speed: e.speed ?? job.speed });
+      changed();
+    } });
+    p.postMessage({ cmd: "start", id: job.id, book: job.book, lang: uiLang(ui, chrome.i18n.getUILanguage()) });
+  });
+  delete job.book.chapters; // a finished job keeps only its name
+  return r;
+}
+const inPage = { gather, step, press, rest, grab };
+const visits = new Map(); // job id -> tab in a window of its own
+const cameFrom = new Map(); // job id -> on phones, the tab the user was on
+const toFront = (t) => Promise.all([MOBILE && chrome.tabs.update(t.id, { active: true }), chrome.windows?.update(t.windowId, { focused: true })]).catch(() => {});
+const CHECKING = /just a moment|attention required|один момент|bir daqiqa|checking your browser|verify(ing)? you are|are you (a )?(human|robot)|ddos-guard/i;
+
+/** The browser saves into its own folder. When the user chose another one, the helper moves the file there. */
+async function toFolder(path, name) {
+  const { folder } = await settings();
+  if (MOBILE || !folder) return path;
+  return helper("move", { path, folder, name }).then((r) => r.path, () => path); // an older helper cannot: then it stays
 }
 
 async function siteCookies(url) {
@@ -179,8 +239,16 @@ function changed(now) {
 }
 
 /** req: {src, label, title, thumbnail, opts}. opts go to the helper as they are. */
-async function enqueue(req) {
+async function enqueue(...reqs) {
   await jobsReady;
+  const ids = reqs.map(put);
+  const old = jobs.filter((j) => !["running", "queued", "post"].includes(j.state)).slice(HISTORY);
+  jobs = jobs.filter((j) => !old.includes(j));
+  changed(true);
+  pump();
+  return ids[0];
+}
+function put(req) {
   const job = { id: crypto.randomUUID(), at: Date.now(), state: "queued", ...req };
   // Lessons are often all called "Introduction": without a number the second would be taken for the first, already saved.
   const o = job.opts, where = (j) => j.page || j.src.url;
@@ -189,18 +257,20 @@ async function enqueue(req) {
     for (let n = 2; taken(o.title); n++) o.title = `${base} (${n})`;
   }
   jobs.unshift(job);
-  const old = jobs.filter((j) => !["running", "queued", "post"].includes(j.state)).slice(HISTORY);
-  jobs = jobs.filter((j) => !old.includes(j));
-  changed(true);
-  pump();
   return job.id;
 }
 
+let lanes = PARALLEL; // a speed limit is meant for everything together, so then one at a time
+const countLanes = async () => { lanes = !MOBILE && (await settings()).rate !== "0" ? 1 : PARALLEL; };
+countLanes();
+
 function pump() {
   const active = jobs.filter((j) => j.state === "running" || j.state === "post").length;
+  let reading = jobs.some((j) => j.book?.kind === "manga" && (j.state === "running" || j.state === "post"));
   let capturing = jobs.some((j) => j.capture && (j.state === "running" || j.state === "post"));
-  const next = jobs.filter((j) => j.state === "queued").reverse().filter((j) => !j.capture || (!capturing && (capturing = true))); // one player at a time
-  next.slice(0, Math.max(0, PARALLEL - active)).forEach(run);
+  const next = jobs.filter((j) => j.state === "queued").reverse().filter((j) => !j.capture || (!capturing && (capturing = true))) // one player at a time
+    .filter((j) => j.book?.kind !== "manga" || (!reading && (reading = true))); // and one series, not to press the site
+  next.slice(0, Math.max(0, lanes - active)).forEach(run);
 }
 
 async function run(job) {
@@ -211,7 +281,7 @@ async function run(job) {
     let base;
     // On a phone the page's own stream or player is the way in; only without them is the page's text searched.
     if (MOBILE && !job.capture && !job.src.stream && job.fallback && (YOUTUBE.test(job.src.url) || streams(found[job.tabId] || []).length)) throw new Error("Unsupported URL");
-    const r = job.capture ? await capture(job, s) : await helper("download", { ...await access(job.src), folder: s.folder, metadata: s.metadata, ...job.opts }, (e) => {
+    const r = job.book ? await makeBook(job) : job.capture ? await capture(job, s) : await helper("download", { ...await access(job.src), folder: s.folder, metadata: s.metadata, rate: s.rate, author: s.author, sponsor: s.sponsor, ...job.opts }, (e) => {
       if (e.event === "title") job.title ||= e.title;
       else if (e.event === "post") job.state = "post";
       else {
@@ -227,20 +297,27 @@ async function run(job) {
     }, job.id);
     Object.assign(job, { state: "done", file: r.file, files: r.files, size: r.size, warning: r.warning, download: r.download });
     if (!r.file) Object.assign(job, { state: "error", raw: "No output file" });
-    else notify(job.title || "Video", T`Yuklab olindi`);
+    else {
+      if (!job.book && !job.opts.playlist && !job.opts.from && !job.opts.to && !(job.src.item > 1)) addHad([job.fallback ? job.page : job.src.url]);
+      if (!job.quiet) notify(job.title || "Video", T`Yuklab olindi`);
+      else if (!jobs.some((j) => j.quiet && ["queued", "running", "post"].includes(j.state) && j !== job)) notify("Yukla", T`Ro'yxatdagi videolar yuklab olindi`);
+    }
   } catch (e) {
     if (e.message === "CANCELLED") job.state = "cancelled";
-    else if (await another(job, e.message)) job.state = job.stop ? "cancelled" : "queued";
-    else { Object.assign(job, { state: "error", raw: e.message }); notify(job.title || job.src.url, T`Yuklab bo'lmadi.`); }
+    else if (!job.book && await another(job, e.message)) job.state = job.stop ? "cancelled" : "queued";
+    else { Object.assign(job, { state: "error", raw: e.message }); if (!job.quiet) notify(job.title || job.src.url, T`Yuklab bo'lmadi.`); }
   }
   changed(true);
   pump();
 }
 
+/** Jobs from a list have no tab yet, and Chrome throws at once for a wrong id instead of rejecting. */
+const tabOf = async (job) => (job.tabId === undefined ? null : chrome.tabs.get(job.tabId).catch(() => null));
+
 /** Set the job up for its next way of getting the video. False when there is none left. */
 async function another(job, raw) {
   const s = await settings();
-  const tab = job.fallback && await chrome.tabs.get(job.tabId ?? -1).catch(() => null);
+  const tab = job.fallback && await tabOf(job);
   const here = tab?.url === job.page;
   const stream = here && streams(found[job.tabId] || [])[0];
   const way = nextWay(raw, job, { session: s.session, stream, cuts: MOBILE });
@@ -265,14 +342,15 @@ async function capture(job, s) {
   if (MOBILE) await helper("hello"); // the engine must be up before the page starts sending
   const result = helper("record", { folder: s.folder, ...job.opts }, undefined, job.id);
   const fail = (reason) => helper("cancel", { target: job.id, reason }).catch(() => {});
-  let late;
+  let late, opened = 0;
   const closed = (id) => { if (id === job.tabId) fail("CLOSED"); };
   try {
-    let tab = await chrome.tabs.get(job.tabId ?? -1).catch(() => null);
+    let tab = await tabOf(job);
     const page = job.page || job.src.url;
     if (tab?.url !== page) {
       tab = await chrome.tabs.create({ url: page });
       job.tabId = tab.id;
+      if (job.own) opened = tab.id; // opened for a list: it goes when its video is done
       await new Promise((ok) => {
         const done = (id, c) => { if (id === tab.id && c.status === "complete") { chrome.tabs.onUpdated.removeListener(done); ok(); } };
         chrome.tabs.onUpdated.addListener(done);
@@ -291,6 +369,7 @@ async function capture(job, s) {
     chrome.tabs.onRemoved.removeListener(closed);
     lines.get(job.id)?.disconnect();
     lines.delete(job.id);
+    if (opened) chrome.tabs.remove(opened).catch(() => {});
   }
 }
 
@@ -322,22 +401,29 @@ function notify(title, message) {
   chrome.notifications?.create({ type: "basic", iconUrl: "icons/128.png", title, message });
 }
 
-async function best(src, title, tab, more) {
-  const s = await settings(), container = s.favVideo[0];
+const best = async (...a) => enqueue(await order(...a));
+async function order(src, title, tab, { audio, container, ...more } = {}) {
+  const s = await settings();
+  container ||= s.favVideo[0];
   const here = tab && tab.url === src.url ? { fallback: true, page: tab.url, tabId: tab.id, height: Number(s.limit) } : {};
   if (MOBILE) more = { ...more, want: { limit: Number(s.limit) }, title };
-  return enqueue({ src, title, label: Number(s.limit) ? T`${s.limit}p gacha` : T`Eng yuqori sifat`, ...here, opts: { format: bestSpec(s.limit, container), container, ...more } });
+  return { src, title, label: audio ? `Audio${container === "best" ? "" : `, ${container.toUpperCase()}`}` : Number(s.limit) ? T`${s.limit}p gacha` : T`Eng yuqori sifat`, ...here, opts: { format: audio ? "ba/b" : bestSpec(s.limit, container), container, ...(audio ? { audioOnly: true } : {}), ...more } };
 }
 
 // ---- messages from the popup ----
+
+/** Pictures to save. book: see Work in book.js. */
+const enqueueBook = ({ book, title, label }) => enqueue({ src: { url: book.page }, title, label, opts: {}, book: { ...book, total: book.chapters.length } });
 
 const popups = new Set();
 function tell(m) { for (const p of popups) p.postMessage(m); }
 chrome.runtime.onConnect.addListener((p) => {
   if (p.name === "capture") return onCapture(p);
   if (p.name === "engine") return engineUp?.(p);
+  if (p.name === "book") return onBook(p);
   popups.add(p); p.onDisconnect.addListener(() => popups.delete(p)); });
 
+let ruling = Promise.resolve(); // changes to the rules follow each other
 const actions = {
   async state({ tabId }) {
     await Promise.all([foundReady, jobsReady]);
@@ -347,9 +433,50 @@ const actions = {
   probe: ({ src, fresh }) => probe(src, fresh),
   subs: async ({ src, lang, auto }) => helper("subs", { ...await access(src), lang, auto }),
   download: ({ req }) => enqueue(req),
+  book: enqueueBook,
+  /** Open a page in a small window. Resolves with its tab once the page is there. */
+  async visit({ id, url }) {
+    const job = jobs.find((j) => j.id === id);
+    let tab = visits.has(id) ? await chrome.tabs.get(visits.get(id)).catch(() => null) : null;
+    if (tab) await chrome.tabs.update(tab.id, { url });
+    else {
+      if (MOBILE) cameFrom.set(id, (await chrome.tabs.query({ active: true }))[0]?.id);
+      tab = chrome.windows?.create && !MOBILE ? (await chrome.windows.create({ url, type: "popup", width: 900, height: 1000 })).tabs[0] : await chrome.tabs.create({ url });
+      visits.set(id, tab.id);
+      chrome.tabs.update(tab.id, { muted: true }).catch(() => {});
+    }
+    if (job) { job.note = MOBILE ? K`Sahifalar yangi varaqda o'qilmoqda. Tugaguncha o'sha varaqda turing.` : K`Sahifalar kichik oynada o'qilmoqda. Uni yopmang va ustini to'liq berkitmang.`; changed(); }
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await wait(400);
+    for (let i = 0, asked = false; i < 600; i++) {
+      tab = await chrome.tabs.get(tab.id).catch(() => { throw new Error("CLOSED"); });
+      const check = CHECKING.test(tab.title || "");
+      if (check && !asked) { // only the person can answer this
+        asked = true;
+        toFront(tab);
+        if (job) { job.note = K`Sayt robot emasligingizni tekshirmoqda. Ochilgan sahifada tekshiruvdan o'ting, yuklash o'zi davom etadi.`; changed(); }
+      }
+      if (!check && (tab.status === "complete" || i > 100)) { await wait(asked ? 1500 : 600); return tab.id; }
+      await wait(300);
+    }
+    throw new Error("CHECK");
+  },
+  front: async ({ tabId }) => toFront(await chrome.tabs.get(tabId)),
+  async leave({ id }) {
+    const t = visits.get(id), back = cameFrom.get(id);
+    visits.delete(id); cameFrom.delete(id);
+    if (!t) return;
+    if (back && (await chrome.tabs.get(t).catch(() => null))?.active) await chrome.tabs.update(back, { active: true }).catch(() => {});
+    await chrome.tabs.remove(t).catch(() => {});
+  },
+  async inPage({ tabId, frame, name, args }) {
+    const r = await chrome.scripting.executeScript({ target: frame === undefined ? { tabId, allFrames: true } : { tabId, frameIds: [frame] }, func: inPage[name], args });
+    return frame === undefined ? r.map((x) => ({ frameId: x.frameId, result: x.result })) : r[0]?.result;
+  },
   async cancel({ id }) {
     const j = jobs.find((x) => x.id === id);
     if (j?.state === "queued") { j.state = "cancelled"; changed(true); }
+    else if (j?.book) { j.stop = true; bookPort?.postMessage({ cmd: "cancel", id }); }
     else if (j) { j.stop = true; await helper("cancel", { target: id }); }
   },
   async retry({ id, cookies }) {
@@ -360,26 +487,35 @@ const actions = {
     changed(true);
     pump();
   },
-  async batch({ urls }) { for (const url of urls.slice(0, 100)) await best({ url }, "", null, { named: true }); },
+  /** Many videos at once: addresses the user pasted, or items ticked in a list. */
+  async batch({ urls = [], items = urls.map((url) => ({ url, title: "" })), container, audio }) {
+    const list = await Promise.all(items.slice(0, 500).map(async ({ url, title }) => ({ ...await order({ url }, title, null, { named: !title || items.filter((x) => x.title === title).length > 1, container, audio }), quiet: items.length > 3,
+      // A phone may have to play the video in a tab of its own, see another().
+      ...(MOBILE ? { own: true, fallback: true, page: url, height: audio ? 144 : Number((await settings()).limit) } : {}) })));
+    await enqueue(...list);
+  },
   clearJobs() { jobs = jobs.filter((j) => ["running", "queued", "post"].includes(j.state)); changed(true); },
-  open: ({ path }) => helper("open", { path }),
-  reveal: ({ path }) => helper("reveal", { path }),
+  open: ({ path, download }) => helper("open", { path }).catch((e) => { if (!download || /^FILE_MISSING/.test(e.message)) throw e; chrome.downloads.show(download); }),
+  reveal: ({ path, download }) => helper("reveal", { path }).catch((e) => { if (!download || /^FILE_MISSING/.test(e.message)) throw e; chrome.downloads.show(download); }),
   pickFolder: async () => helper("pickFolder", { folder: (await settings()).folder, title: T`Saqlash papkasi` }),
   update: () => helper("update"),
-  /** For the phone engine: ask this server with the page's address as the referer. */
-  pretend: ({ id, host, referer, origin }) => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id], addRules: [{ id,
+  /** For net.js: ask this server with the page's address as the referer. */
+  pretend: ({ host, referer, origin }) => (ruling = ruling.catch(() => {}).then(async () => {
+    const old = await chrome.declarativeNetRequest.getSessionRules(), id = old.find((r) => r.condition.requestDomains[0] === host)?.id || Math.max(0, ...old.map((r) => r.id)) + 1;
+    return chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id], addRules: [{ id,
     action: { type: "modifyHeaders", requestHeaders: [{ header: "referer", operation: "set", value: referer }, /^https?:/.test(origin) ? { header: "origin", operation: "set", value: origin } : { header: "origin", operation: "remove" }] },
-    condition: { requestDomains: [host], initiatorDomains: [chrome.runtime.id], resourceTypes: ["xmlhttprequest"] } }] }),
-  /** For the phone engine: save a finished file and wait until the browser has it. undefined when it has no downloads API. */
+    condition: { requestDomains: [host], initiatorDomains: [chrome.runtime.id], resourceTypes: ["xmlhttprequest", "image"] } }] });
+  })),
+  /** Save a finished file and wait until the browser has it. undefined when it has no downloads API. */
   async save({ url, name }) {
     if (!chrome.downloads?.download) return undefined;
     const id = await chrome.downloads.download({ url, filename: name });
-    for (let gone = 0; id !== undefined;) {
+    for (let gone = 0, n = 0; id !== undefined; n++) {
       const [d] = await chrome.downloads.search({ id });
-      if (d?.state === "complete") return { id };
+      if (d?.state === "complete") return { id, path: await toFolder(d.filename, name) };
       if (d?.state === "interrupted") throw new Error(d.error);
       if (!d && ++gone > 5) return { id, unsure: true };
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, n < 20 ? 60 : 500));
     }
   },
   addFound: ({ tabId, items }) => Promise.all(items.map((i) => addFound(tabId, i))),
@@ -404,6 +540,7 @@ const menu = inTurn(async () => {
   if (!chrome.contextMenus) return;
   await settings(); // sets the language
   await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({ id: "pic", title: T`Rasmni asl sifatda yuklash`, contexts: ["image"] });
   chrome.contextMenus.create({ id: "best", title: T`Eng yuqori sifatda yuklash`, contexts: ["page", "link", "video", "audio"], documentUrlPatterns: ["http://*/*", "https://*/*"] });
 });
 chrome.runtime.onInstalled.addListener(async () => {
@@ -414,6 +551,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   pageButton();
 });
 chrome.contextMenus?.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === "pic") return settings().then(() => enqueueBook({ title: tab?.title || T`Rasm`, label: T`Rasm`, book: { kind: "pics", series: tab?.title || T`Rasm`, folder: T`Rasmlar`, format: "files", as: "orig", page: info.pageUrl, tabId: tab?.id, chapters: [{ n: null, name: "", pages: [{ url: info.srcUrl, more: [], frame: info.frameId }] }] } }));
   const direct = /^https?:/.test(info.srcUrl || "") ? info.srcUrl : "";
   best({ url: info.linkUrl || direct || info.pageUrl, ...(direct && !info.linkUrl ? { referer: info.pageUrl, stream: true } : {}) }, info.linkUrl ? info.linkUrl : tab?.title, tab);
 });
@@ -442,6 +580,7 @@ chrome.storage.onChanged.addListener((c) => {
   const was = c.settings?.oldValue, now = c.settings?.newValue;
   if (!now) return;
   applyPanel();
+  countLanes().then(pump);
   if (was?.button !== now.button) pageButton();
   if (was?.ui !== now.ui) menu();
 });

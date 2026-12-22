@@ -5,6 +5,7 @@ export const PRESETS = {
   light: ["Oq", "#ffffff", "#eceaf3", "#1d1a2b", "#1d1a2b"],
   dark: ["To'q", "#1d1a2b", "#2b2640", "#f3f1fa", "#f3f1fa"],
   black: ["Qora", "#000000", "#0d0c12", "#f5f4fa", "#f5f4fa"],
+  yukla: ["Yukla", "#0e0e0e", "#241a0d", "#f8f4ee", "#ff9000"],
   registon: ["Registon", "#0b2342", "#0f5a69", "#ecf8f7", "#3fd0c4"],
   anor: ["Anor", "#35101f", "#7a1a38", "#ffeff0", "#ff9a8b"],
   binafsha: ["Binafsha", "#241645", "#5b3aa8", "#f4efff", "#c7a6ff"],

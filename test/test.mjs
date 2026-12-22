@@ -5,6 +5,7 @@ import * as m from "../extension/media.js";
 import { PRESETS, look, contrast, veilFor } from "../extension/themes.js";
 import { TEXTS, T, tr, setLang, uiLang } from "../extension/i18n.js";
 import { BUILD, complete } from "../extension/settings.js";
+import { place } from "../extension/had.js";
 import fs from "node:fs";
 
 const want = [{ start: 1, end: 2.5, text: "Salom & hi" }, { start: 3661.25, end: 3662, text: "ikki\nqator" }];
@@ -51,6 +52,12 @@ const low = { ...v, format_id: "1", width: 720, height: 1280, tbr: 9000 };
 assert.deepEqual(m.sortVideo([low, v], "quality").map((f) => f.format_id), ["137", "1"]);
 assert.deepEqual(m.sortVideo([v, low], "bitrate").map((f) => f.format_id), ["1", "137"]);
 assert.equal(m.preferred([v, low], 720).format_id, "1");
+assert.deepEqual(m.chaptersIn("Hi\n0:00 Kirish\n01:05 - Birinchi qism\n(1:02:03) Oxiri\nhttps://a.b", 4000), [{ start_time: 0, title: "Kirish" }, { start_time: 65, title: "Birinchi qism" }, { start_time: 3723, title: "Oxiri" }]);
+assert.deepEqual(m.chaptersIn("0:00 a\n0:50 b\n0:20 c", 100), []); // not in order: no chapters
+assert.deepEqual(m.chaptersIn("0:00 a\n0:50 b\n2:20 c", 100), []); // longer than the video
+assert.equal(place("https://youtu.be/abc?si=1"), place("https://m.youtube.com/watch?list=x&v=abc&t=5s"));
+assert.equal(place("https://www.a.b/x/?utm_source=q#z"), place("https://a.b/x"));
+assert.notEqual(place("https://a.b/x?id=1"), place("https://a.b/x?id=2"));
 assert.equal(m.parseTime("1:02:03"), 3723); assert.equal(m.parseTime("x"), null); assert.equal(m.parseTime(""), "");
 assert.equal(m.explain("ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies").fix, "cookies");
 assert.equal(m.explain("Specified native messaging host not found.").fix, "install");
@@ -146,7 +153,7 @@ function template(s, i) {
   }
   return [out, i];
 }
-for (const f of ["popup.js", "media.js", "background.js", "../mobile/engine.js"]) { const s = read(f); for (const x of s.matchAll(/\b[TK]`/g)) used.add(template(s, x.index + 2)[0]); }
+for (const f of ["popup.js", "shelf.js", "clips.js", "book.js", "media.js", "background.js", "../mobile/engine.js"]) { const s = read(f); for (const x of s.matchAll(/\b[TK]`/g)) used.add(template(s, x.index + 2)[0]); }
 for (const x of read("popup.html").matchAll(/(?:title|aria-label|placeholder)="([^"]+)"|>\s*([^<>\s][^<>]*?)\s*</g)) used.add(x[1] || x[2]);
 const holes = (s) => [...s.matchAll(/\{\d\}/g)].map(String).sort().join();
 for (const x of used) { assert.ok(TEXTS[x]?.length === 2, `no translation: ${x}`); for (const y of TEXTS[x]) assert.equal(holes(y), holes(x), x); }

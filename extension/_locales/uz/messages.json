@@ -1,9 +1,9 @@
 {
   "name": {
-    "message": "Yukla: video va subtitr"
+    "message": "Yukla: video, subtitr, manga"
   },
   "about": {
-    "message": "Deyarli istalgan saytdan video, audio va subtitrni sifatini tushirmasdan yuklaydi. Har bir variantning bitreyti ko'rinadi."
+    "message": "Deyarli istalgan saytdan video, audio, subtitr, manga va rasmni sifatini tushirmasdan yuklaydi. Har bir variantning bitreyti ko'rinadi."
   },
   "best": {
     "message": "Eng yuqori sifatda yuklash"

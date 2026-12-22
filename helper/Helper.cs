@@ -127,6 +127,9 @@ static class Helper
                     OpenFile(S(m, "path"), S(m, "cmd") == "reveal");
                     Send(new Msg { { "id", id }, { "ok", true } });
                     break;
+                case "move":
+                    Send(new Msg { { "id", id }, { "ok", true }, { "path", MoveFile(S(m, "path"), Folder(m), S(m, "name")) } });
+                    break;
                 case "update":
                     var o = new StringBuilder();
                     string err;
@@ -147,11 +150,24 @@ static class Helper
 
     static string Tool(string key, string fallback) { string v; return Tools.TryGetValue(key, out v) && File.Exists(v) ? v : fallback; }
 
+    /// <summary>Move a file the browser saved into the user's folder, under name ("a/b/c.cbz"). Never replaces a file.</summary>
+    static string MoveFile(string from, string folder, string name)
+    {
+        string root = Path.GetFullPath(folder).TrimEnd('\\') + "\\", to = Path.GetFullPath(Path.Combine(root, name.Replace('/', '\\')));
+        if (!to.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new Exception("Bad name");
+        if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase)) return from;
+        Directory.CreateDirectory(Path.GetDirectoryName(to));
+        string free = to;
+        for (int n = 1; File.Exists(free); n++) free = Path.Combine(Path.GetDirectoryName(to), Path.GetFileNameWithoutExtension(to) + " (" + n + ")" + Path.GetExtension(to));
+        File.Move(from, free);
+        return free;
+    }
+
     static void Hello(string id)
     {
         string v = "", err;
         Run(id, Tool("ytdlp", "yt-dlp"), new List<string> { "--version" }, l => v = l, out err);
-        Send(new Msg { { "id", id }, { "ok", true }, { "ytdlp", v }, { "folder", Downloads() } });
+        Send(new Msg { { "id", id }, { "ok", true }, { "version", 2 }, { "ytdlp", v }, { "folder", Downloads() } });
     }
 
     // ---- validation ----
@@ -351,7 +367,7 @@ static class Helper
         Send(new Msg {
             { "id", id }, { "ok", true }, { "title", S(info, "title") }, { "uploader", S(info, "uploader") }, { "extractor", S(info, "extractor_key") },
             { "duration", info.ContainsKey("duration") ? info["duration"] : null }, { "live", B(info, "is_live") },
-            { "thumbnail", S(info, "thumbnail") }, { "count", count }, { "formats", outFormats },
+            { "thumbnail", S(info, "thumbnail") }, { "count", count }, { "formats", outFormats }, { "chapters", info.ContainsKey("chapters") ? info["chapters"] : null },
             { "subs", SubList(info, "subtitles") }, { "autoSubs", SubList(info, "automatic_captions") } });
     }
 
@@ -478,6 +494,15 @@ static class Helper
             a.Add("--ppa"); a.Add("Metadata+ffmpeg_o:-metadata creation_time=" + Now()); // without it players show the year 1904
             if (container != "webm" && container != "wav" && container != "mov") a.Add("--embed-thumbnail");
         }
+        string rate = S(m, "rate");
+        if (rate != "" && rate != "0")
+        {
+            if (!Regex.IsMatch(rate, @"^\d{1,6}[KM]$")) throw new Exception("Bad speed");
+            a.Add("--limit-rate"); a.Add(rate);
+            a[a.IndexOf("--concurrent-fragments") + 1] = "1"; // the limit holds for each connection
+        }
+        bool whole = S(m, "from") == "" && S(m, "to") == "";
+        if (B(m, "sponsor") && whole) { a.Add("--sponsorblock-remove"); a.Add("sponsor,selfpromo,interaction"); }
         string lang = S(m, "subLang");
         if (!audio && lang != "")
         {
@@ -494,11 +519,12 @@ static class Helper
             cut = " (" + from + "-" + (to == "inf" ? "end" : to) + ")";
         }
         string title = FileText(S(m, "title"), 150), tag = FileText(S(m, "tag"), 40);
-        string name = title == "" ? "%(title).150B" + (B(m, "named") ? " [%(id).40B]" : "") : title; // links pasted together may share a title
+        string name = title == "" ? (B(m, "author") ? "%(uploader&{} - |)s" : "") + "%(title).150B" + (B(m, "named") ? " [%(id).40B]" : "") : title; // links pasted together may share a title
         if (list) { a.Add("--yes-playlist"); name = "%(playlist_title,playlist_id|Playlist).80B/%(playlist_index)03d - %(title).140B"; }
         else a.AddRange(new[] { "--no-playlist", "--playlist-items", Item(m).ToString() });
         // "auto": the site may hand out another version than the one listed, so the name tells what was really taken.
         a.Add("-o"); a.Add(name + (tag == "auto" && !list ? "%(height& [{}p|)s%(vbr,tbr& {:.0f}k|)s%(height&]|)s" : tag == "" || list ? "%(height& [{}p]|)s" : " [" + tag + "]") + cut + ".%(ext)s");
+        if (B(m, "parts") && whole && !list) { a.Add("--split-chapters"); a.Add("-o"); a.Add("chapter:" + name + "/%(section_number)02d - %(section_title).120B.%(ext)s"); }
         return a;
     }
 
@@ -667,6 +693,10 @@ static class Helper
         var args = DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "title", "t" }, { "tag", "720p" }, { "from", "5" } });
         Check(args.Last() == "t [720p] (5-end).%(ext)s", "name " + args.Last());
         Check(DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "title", "t" }, { "tag", "auto" } }).Contains("t%(height& [{}p|)s%(vbr,tbr& {:.0f}k|)s%(height&]|)s.%(ext)s"), "real name");
+        var more = DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "title", "t" }, { "rate", "2M" }, { "sponsor", true }, { "parts", true } });
+        Check(more.Contains("2M") && more[more.IndexOf("--concurrent-fragments") + 1] == "1" && more.Contains("--sponsorblock-remove") && more.Last().StartsWith("chapter:t/"), "speed, sponsors, chapters");
+        Check(!DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "sponsor", true }, { "parts", true }, { "from", "5" } }).Any(x => x.Contains("sponsorblock") || x.Contains("split")), "a cut piece stays as it is");
+        Check(Throws(() => DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "rate", "2M --exec x" } })), "bad speed");
         Check(Throws(() => DownloadArgs(new Msg { { "format", "b" }, { "container", "exe" } })), "container");
         Check(DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "subLang", "uz,en-US" } }).Contains("^uz$,^en-US$"), "sub langs");
         Check(Throws(() => DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "subLang", "uz,--exec x;y" } })), "bad sub langs");

@@ -3,6 +3,8 @@
 import * as mb from "./lib/mediabunny.js";
 import { registerMp3Encoder } from "./lib/mp3.js";
 import { registerFlacEncoder } from "./lib/flac.js";
+import "./book.js"; // chapters and pictures
+import { ask, get, refused, sleep } from "./net.js";
 import { classify, fromHls, fromDash, beats, streams } from "./media.js";
 import { readSettings } from "./settings.js";
 import { T } from "./i18n.js";
@@ -12,13 +14,6 @@ globalThis[Symbol.for("@mediabunny/flac-encoder:workerUrl")] = chrome.runtime.ge
 globalThis[Symbol.for("mediabunny:workerUrl")] = chrome.runtime.getURL("lib/mediabunny.worker.js");
 registerMp3Encoder();
 registerFlacEncoder();
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function ask(t, data) {
-  const r = await chrome.runtime.sendMessage({ t, ...data });
-  if (r?.error) throw new Error(r.error);
-  return r?.data;
-}
 
 // ---- unfinished files ----
 
@@ -38,18 +33,6 @@ const drop = async (name) => (await store).removeEntry(name).catch(() => {});
 
 // ---- network ----
 
-const known = new Map(); // host -> {key, ready}
-/** Fetch the way the page did: many servers want its address in the referer. */
-async function get(url, src, init = {}) {
-  const host = new URL(url).hostname, key = `${src.referer || ""} ${src.origin || ""}`;
-  // shortcut: one referer per host at a time, enough unless two sites share a server and are downloaded together
-  if (src.referer && known.get(host)?.key !== key) known.set(host, { key, ready: ask("pretend", { id: known.has(host) ? [...known.keys()].indexOf(host) + 1 : known.size + 1, host, referer: src.referer, origin: src.origin }).catch(() => {}) });
-  await known.get(host)?.ready;
-  const r = await fetch(url, { credentials: "include", ...init });
-  if (!r.ok) throw new Error(`HTTP Error ${r.status}`);
-  return r;
-}
-const refused = (e) => /HTTP Error 4(?!08|29)/.test(e.message);
 const reader = (src, work) => (u, init) => get(String(u.url || u), src, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, work.signal]) : work.signal });
 /** The same for a playlist, whose pieces are asked for one by one: fetches the next four while one is being read. */
 function eager(src, work) {

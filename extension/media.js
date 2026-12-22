@@ -133,6 +133,13 @@ export function parseTime(t) {
   return t.split(":").reduce((s, x) => s * 60 + Number(x), 0);
 }
 
+/** Chapters written in a description as lines of "0:00 Name": [{start_time, title}]. */
+export function chaptersIn(text, duration) {
+  const list = (text || "").split("\n").map((l) => /^\W{0,4}((?:\d{1,2}:)?\d{1,2}:\d{2})[)\]]?(?:\s*[-–—:|.])?\s+(.*\p{L}.*)$/u.exec(l.trim())).filter(Boolean).map(([, t, title]) => ({ start_time: parseTime(t), title: title.trim().slice(0, 100) }));
+  const good = list.length > 2 && list[0].start_time === 0 && list.every((c, i) => (!i || c.start_time > list[i - 1].start_time) && (!duration || c.start_time < duration));
+  return good ? list : [];
+}
+
 export const fmtRate = (k) => (!k ? T`bitreyt noma'lum` : k >= 1000 ? `${(k / 1000).toFixed(k >= 10000 ? 1 : 2)} Mbit/s` : `${Math.round(k)} kbit/s`);
 export function fmtSize(b) {
   if (!b) return "";
@@ -167,6 +174,7 @@ export function fromYouTube(r) {
   return {
     page: true, title: r.videoDetails.title, uploader: r.videoDetails.author, duration: Number(r.videoDetails.lengthSeconds), live: !!r.videoDetails.isLive,
     thumbnail: r.videoDetails.thumbnail?.thumbnails?.at(-1)?.url || "", formats,
+    chapters: chaptersIn(r.videoDetails.shortDescription, Number(r.videoDetails.lengthSeconds)),
     subs: tracks.filter((t) => t.kind !== "asr").map(sub), autoSubs: [...tracks.filter((t) => t.kind === "asr").map(sub), ...translated],
   };
 }

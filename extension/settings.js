@@ -2,15 +2,15 @@
 import { setLang, uiLang } from "./i18n.js";
 
 /** Same as the version in manifest.json. Chrome can go on running the old worker after the files were replaced; this tells. */
-export const BUILD = "1.5.0";
+export const BUILD = "1.7.0";
 
 /** The phone build has no native helper: mobile/engine.js does its work. */
 export const MOBILE = !!globalThis.chrome?.runtime?.getManifest && !chrome.runtime.getManifest().permissions.includes("nativeMessaging");
 
 const DEFAULTS = {
   ui: "auto", theme: "system", themes: [], effect: "liquid", motion: "auto", font: "", size: MOBILE ? 15.5 : 14, back: "cover", blur: 6, veil: 40, tones: null, button: MOBILE,
-  favSubs: ["srt"], favVideo: ["mp4"], favAudio: ["mp3", "best"],
-  limit: 0, sort: "quality", allRows: true, folder: "", metadata: true, withSubs: false, session: false, panel: false,
+  favSubs: ["srt"], favVideo: ["mp4"], favAudio: ["mp3", "best"], favBook: ["cbz", "pdf"], favPics: MOBILE ? ["files", "zip"] : ["zip", "files"], as: "orig", joined: false, rtl: false,
+  limit: 0, sort: "quality", allRows: true, folder: "", metadata: true, withSubs: false, session: false, panel: false, author: false, sponsor: false, rate: "0",
 };
 
 /** Fill in what is missing and bring over the names older versions used. Also sets the interface language. */
