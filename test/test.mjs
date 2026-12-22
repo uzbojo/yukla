@@ -146,7 +146,7 @@ function template(s, i) {
   }
   return [out, i];
 }
-for (const f of ["popup.js", "media.js", "background.js"]) { const s = read(f); for (const x of s.matchAll(/\b[TK]`/g)) used.add(template(s, x.index + 2)[0]); }
+for (const f of ["popup.js", "media.js", "background.js", "../mobile/engine.js"]) { const s = read(f); for (const x of s.matchAll(/\b[TK]`/g)) used.add(template(s, x.index + 2)[0]); }
 for (const x of read("popup.html").matchAll(/(?:title|aria-label|placeholder)="([^"]+)"|>\s*([^<>\s][^<>]*?)\s*</g)) used.add(x[1] || x[2]);
 const holes = (s) => [...s.matchAll(/\{\d\}/g)].map(String).sort().join();
 for (const x of used) { assert.ok(TEXTS[x]?.length === 2, `no translation: ${x}`); for (const y of TEXTS[x]) assert.equal(holes(y), holes(x), x); }

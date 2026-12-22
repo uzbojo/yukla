@@ -13,6 +13,15 @@ Windows'dagi Chrome, Edge va Brave uchun bepul extension. Video, audio va subtit
 
 Yangilash uchun fayllarni almashtirib, `INSTALL.bat` ni qayta ishga tushiring: Yukla oynasini keyingi ochganingizda o'zi qayta ishga tushadi. Papkani keyin ko'chirsangiz, 2 va 4-qadamlarni takrorlang. O'chirish: `INSTALL.bat -Remove`, keyin extensionni brauzerdan olib tashlang.
 
+## Android
+
+Chrome extension'larini qabul qiladigan brauzerlar (Quetta, Lemur, Kiwi va boshqalar) uchun alohida paket bor. Unga yordamchi dastur kerak emas: birlashtirish, aylantirish va kesish brauzerning o'zida bajariladi.
+
+1. `node mobile/build.mjs <yangi papka>` ni ishga tushirib, shu papka **ichidagilarni** zip qiling.
+2. Telefon brauzerida extension'lar sahifasini oching, developer mode'ni yoqing va zip'ni yuklang.
+
+Kompyuter versiyasidan farqi: YouTube videosi sahifadagi pleyerdan yig'iladi, shuning uchun sahifani yopmang; butun pleylist yuklanmaydi; video ichidagi subtitr WebVTT turida, uni hamma pleyer ham ko'rsatmaydi.
+
 ## Foydalanish
 
 - **Alt+Y** oynani ochadi, **Alt+Shift+Y** sahifadagi videoni darhol eng yuqori sifatda yuklaydi. Sichqonchaning o'ng tugmasida ham shu buyruq bor.

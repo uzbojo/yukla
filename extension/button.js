@@ -22,8 +22,8 @@
     chrome.runtime.sendMessage({ t: "pageBest", post: post() }).catch(() => {});
     path.setAttribute("d", TICK);
   };
-  addEventListener("mousemove", (e) => {
-    if (e.timeStamp - last < 150 || !chrome.runtime?.id) return;
+  const over = (e) => {
+    if ((e.type === "mousemove" && e.timeStamp - last < 150) || !chrome.runtime?.id) return;
     last = e.timeStamp;
     if (e.target === host) return clearTimeout(hide);
     const hit = document.fullscreenElement ? null : [...document.querySelectorAll("video")].find((v) => {
@@ -37,7 +37,10 @@
     if (!host.isConnected) document.documentElement.append(host);
     const b = hit.getBoundingClientRect();
     host.style.left = `${Math.max(b.left, 0) + 12}px`; host.style.top = `${Math.max(b.top, 0) + 12}px`; host.style.display = "block";
-    hide = setTimeout(() => { host.style.display = "none"; }, 2500);
-  }, { passive: true, capture: true });
+    hide = setTimeout(() => { host.style.display = "none"; }, e.pointerType === "touch" ? 5000 : 2500);
+  };
+  addEventListener("mousemove", over, { passive: true, capture: true });
+  addEventListener("pointerdown", over, { passive: true, capture: true }); // a tap on a phone
+
   addEventListener("scroll", () => { host.style.display = "none"; }, { passive: true, capture: true });
 })();

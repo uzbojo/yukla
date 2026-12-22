@@ -200,3 +200,26 @@ input[type="range"] { accent-color: var(--accent); width: 170px; }
 #toast.on { opacity: 1; }
 :root[data-still] .wait { animation: none; }
 :root[data-still] :is(#toast, button, input, input::before) { transition: none !important; }
+
+/* Phones: the whole screen, and targets a finger can hit. */
+html:has(body.mobile) { width: 100vw; height: 100dvh; min-width: 320px; min-height: 480px; -webkit-text-size-adjust: none; }
+.mobile { -webkit-tap-highlight-color: transparent; }
+.mobile :is(#view, #setView) { padding-top: 60px; scroll-padding-top: 60px; mask-image: linear-gradient(rgb(0 0 0 / .3) 16px, #000 58px calc(100% - var(--foot, 0px) - 22px), rgb(0 0 0 / .4) calc(100% - var(--foot, 0px) + 8px)); }
+.mobile nav button { flex: 1 1 auto; padding: 10px 6px; font-size: .92rem; }
+.mobile nav { border-radius: 24px; }
+.mobile :is(nav button, .lens) { border-radius: 21px; }
+.mobile .icon { padding: 11px; }
+.mobile #live .icon { padding: 10px; }
+.mobile #url { padding-block: 11px; }
+.mobile :is(#address, #url) { border-radius: 23px; }
+.mobile .chips span { padding: 9px 14px; border-radius: 19px; }
+.mobile .plain { padding: 9px 14px; border-radius: 19px; }
+.mobile .more { padding-block: 11px; }
+.mobile .rung { padding-block: 10px; }
+.mobile .go { padding-block: 14px; }
+.mobile details summary { padding-block: 6px; }
+.mobile :is(select, .field, input[type="number"]) { min-height: 40px; }
+.mobile input[type="color"] { height: 42px; }
+.mobile .swatches { grid-template-columns: repeat(4, 1fr); }
+.mobile .bar-top { gap: 4px; }
+.mobile .bar-top .more { padding: 10px 5px; white-space: nowrap; }

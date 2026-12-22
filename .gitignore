@@ -2,3 +2,7 @@
 helper/yukla-helper.exe
 helper/tools.ini
 helper/uz.yukla.helper.json
+
+# The signing key of the Android package, and what mobile/build.mjs makes
+mobile/key.pem
+mobile/dist/

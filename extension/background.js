@@ -1,6 +1,6 @@
 // Service worker: watches the network for media and subtitles, talks to the native helper, runs the download queue.
 import { T, K } from "./i18n.js";
-import { BUILD, readSettings as settings } from "./settings.js";
+import { BUILD, MOBILE, readSettings as settings } from "./settings.js";
 import { classify, dedupeKey, bestSpec, explain, nextWay, streams } from "./media.js";
 
 const HOST = "uz.yukla.helper";
@@ -15,7 +15,7 @@ const foundReady = chrome.storage.session.get("found").then((r) => { found = { .
 function saveFound(tabId) {
   chrome.storage.session.set({ found });
   const n = (found[tabId] || []).length;
-  chrome.action.setBadgeText({ tabId, text: n ? String(n) : "" }).catch(() => {}); // tab may be closed already
+  chrome.action.setBadgeText?.({ tabId, text: n ? String(n) : "" })?.catch(() => {}); // tab may be closed already
   tell({ t: "found", tabId, found: found[tabId] || [] });
 }
 
@@ -72,25 +72,36 @@ chrome.webRequest.onResponseStarted.addListener((d) => {
   if (hit) addFound(d.tabId, { ...hit, url: d.url, size, referer: sent?.referer || "", origin: sent?.origin || "" });
 }, { urls: ["<all_urls>"], types: TYPES }, ["responseHeaders"]);
 
-chrome.webNavigation.onCommitted.addListener((d) => { if (d.frameId === 0) clearFound(d.tabId); });
+chrome.webNavigation?.onCommitted.addListener((d) => { if (d.frameId === 0) clearFound(d.tabId); });
 // Single-page sites change video without a page load.
-chrome.webNavigation.onHistoryStateUpdated.addListener((d) => { if (d.frameId === 0) ageFound(d.tabId, d.url); });
+chrome.webNavigation?.onHistoryStateUpdated.addListener((d) => { if (d.frameId === 0) ageFound(d.tabId, d.url); });
 chrome.tabs.onRemoved.addListener(clearFound);
-chrome.action.setBadgeBackgroundColor({ color: "#C2187A" });
-chrome.action.setBadgeTextColor({ color: "#FFFFFF" });
+chrome.action.setBadgeBackgroundColor?.({ color: "#C2187A" });
+chrome.action.setBadgeTextColor?.({ color: "#FFFFFF" });
 
 // ---- native helper ----
 
 let port = null;
+let connecting = null, engineUp;
+/** The phone's helper is a page of the extension: hidden where the browser can do that, otherwise a tab in the background. */
+async function engine() {
+  const up = new Promise((ok, no) => { engineUp = ok; setTimeout(() => no(new Error("Native host has exited.")), 20000); });
+  up.catch(() => {});
+  chrome.declarativeNetRequest?.getSessionRules().then((old) => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: old.map((r) => r.id) })).catch(() => {});
+  await chrome.offscreen?.closeDocument().catch(() => {}); // left by a worker that was stopped
+  try { await chrome.offscreen.createDocument({ url: "engine.html", reasons: ["BLOBS", "WORKERS"], justification: "Joins the pieces of a download into one file" }); } catch { await chrome.tabs.create({ url: chrome.runtime.getURL("engine.html"), active: false }); }
+  return up;
+}
 let seq = 0;
 let idle;
 const calls = new Map(); // id -> {resolve, reject, onEvent, text}
 
-function helper(cmd, data = {}, onEvent, id = `${Date.now()}-${++seq}`) {
+async function helper(cmd, data = {}, onEvent, id = `${Date.now()}-${++seq}`) {
   clearTimeout(idle);
+  const line = port || (MOBILE ? await (connecting ||= engine().finally(() => { connecting = null; })) : chrome.runtime.connectNative(HOST));
   return new Promise((resolve, reject) => {
-    if (!port) {
-      port = chrome.runtime.connectNative(HOST);
+    if (port !== line) {
+      port = line;
       port.onMessage.addListener(onHelper);
       port.onDisconnect.addListener(() => {
         const message = chrome.runtime.lastError?.message || "Native host has exited.";
@@ -134,6 +145,7 @@ async function access(src) {
   return out;
 }
 
+const YOUTUBE = /^https:\/\/((www|m|music)\.)?(youtube\.com|youtu\.be)\//;
 const probes = new Map(); // key -> {at, promise}
 function probe(src, fresh) {
   const key = JSON.stringify([src.url, src.item || 1, !!src.cookies]);
@@ -197,6 +209,8 @@ async function run(job) {
   try {
     const s = await settings();
     let base;
+    // On a phone the page's own stream or player is the way in; only without them is the page's text searched.
+    if (MOBILE && !job.capture && !job.src.stream && job.fallback && (YOUTUBE.test(job.src.url) || streams(found[job.tabId] || []).length)) throw new Error("Unsupported URL");
     const r = job.capture ? await capture(job, s) : await helper("download", { ...await access(job.src), folder: s.folder, metadata: s.metadata, ...job.opts }, (e) => {
       if (e.event === "title") job.title ||= e.title;
       else if (e.event === "post") job.state = "post";
@@ -211,7 +225,7 @@ async function run(job) {
       }
       changed();
     }, job.id);
-    Object.assign(job, { state: "done", file: r.file, files: r.files, size: r.size, warning: r.warning });
+    Object.assign(job, { state: "done", file: r.file, files: r.files, size: r.size, warning: r.warning, download: r.download });
     if (!r.file) Object.assign(job, { state: "error", raw: "No output file" });
     else notify(job.title || "Video", T`Yuklab olindi`);
   } catch (e) {
@@ -229,7 +243,7 @@ async function another(job, raw) {
   const tab = job.fallback && await chrome.tabs.get(job.tabId ?? -1).catch(() => null);
   const here = tab?.url === job.page;
   const stream = here && streams(found[job.tabId] || [])[0];
-  const way = nextWay(raw, job, { session: s.session, stream });
+  const way = nextWay(raw, job, { session: s.session, stream, cuts: MOBILE });
   if (!way) return false;
   if (way === "nosubs") { delete job.opts.subLang; job.note = K`Subtitr olinmadi, video subtitrsiz yuklanmoqda.`; }
   if (way === "again") { job.tries = (job.tries || 0) + 1; job.note = K`Aloqa uzildi, davom ettirilmoqda.`; await new Promise((r) => setTimeout(r, 4000)); }
@@ -238,9 +252,9 @@ async function another(job, raw) {
     const { subLang, subAuto, ...opts } = job.opts;
     job.src = { url: stream.url, referer: stream.referer || job.page, origin: stream.origin, stream: true };
     job.opts = { ...opts, title: opts.title || job.title, format: opts.audioOnly ? "ba/b" : bestSpec(job.height || s.limit, opts.container) };
-    job.note = K`Sayt rad etdi, sahifadagi oqimdan olinmoqda.`;
+    if (!MOBILE) job.note = K`Sayt rad etdi, sahifadagi oqimdan olinmoqda.`;
   }
-  if (way === "player") { job.capture = true; job.opts = { ...job.opts, title: job.opts.title || job.title, ...(job.opts.audioOnly ? {} : { tag: job.height ? `${job.height}p` : "" }) }; job.note = K`Sayt rad etdi, sahifadagi pleyerdan olinmoqda. Sahifani yopmang.`; }
+  if (way === "player") { job.capture = true; job.opts = { ...job.opts, title: job.opts.title || job.title, ...(job.opts.audioOnly ? {} : { tag: job.height ? `${job.height}p` : "" }) }; job.note = MOBILE ? K`Sahifadagi pleyerdan olinmoqda. Sahifani yopmang.` : K`Sayt rad etdi, sahifadagi pleyerdan olinmoqda. Sahifani yopmang.`; }
   return true;
 }
 
@@ -248,6 +262,7 @@ async function another(job, raw) {
 
 const lines = new Map(); // job id -> port of the page being captured
 async function capture(job, s) {
+  if (MOBILE) await helper("hello"); // the engine must be up before the page starts sending
   const result = helper("record", { folder: s.folder, ...job.opts }, undefined, job.id);
   const fail = (reason) => helper("cancel", { target: job.id, reason }).catch(() => {});
   let late;
@@ -265,8 +280,9 @@ async function capture(job, s) {
       });
     }
     chrome.tabs.onRemoved.addListener(closed);
-    await chrome.scripting.executeScript({ target: { tabId: job.tabId, allFrames: true }, args: [{ at: Date.now(), height: job.height }],
+    await chrome.scripting.executeScript({ target: { tabId: job.tabId, allFrames: true }, args: [{ at: Date.now(), height: job.height, mobile: MOBILE, note: T`Yukla videoni yig'moqda. Sahifani yopmang.` }],
       func: (c) => { try { sessionStorage.setItem("yukla-capture", JSON.stringify(c)); } catch { /* sandboxed frame */ } } });
+    if (MOBILE) await chrome.tabs.update(job.tabId, { active: true }); // phones stop a player nobody sees
     await chrome.tabs.reload(job.tabId);
     late = setTimeout(() => { if (!lines.has(job.id)) fail("NOPLAYER"); }, 75000);
   } catch (e) { fail(e.message); }
@@ -303,12 +319,13 @@ function onCapture(p) {
 }
 
 function notify(title, message) {
-  chrome.notifications.create({ type: "basic", iconUrl: "icons/128.png", title, message });
+  chrome.notifications?.create({ type: "basic", iconUrl: "icons/128.png", title, message });
 }
 
 async function best(src, title, tab, more) {
   const s = await settings(), container = s.favVideo[0];
   const here = tab && tab.url === src.url ? { fallback: true, page: tab.url, tabId: tab.id, height: Number(s.limit) } : {};
+  if (MOBILE) more = { ...more, want: { limit: Number(s.limit) }, title };
   return enqueue({ src, title, label: Number(s.limit) ? T`${s.limit}p gacha` : T`Eng yuqori sifat`, ...here, opts: { format: bestSpec(s.limit, container), container, ...more } });
 }
 
@@ -318,6 +335,7 @@ const popups = new Set();
 function tell(m) { for (const p of popups) p.postMessage(m); }
 chrome.runtime.onConnect.addListener((p) => {
   if (p.name === "capture") return onCapture(p);
+  if (p.name === "engine") return engineUp?.(p);
   popups.add(p); p.onDisconnect.addListener(() => popups.delete(p)); });
 
 const actions = {
@@ -348,6 +366,22 @@ const actions = {
   reveal: ({ path }) => helper("reveal", { path }),
   pickFolder: async () => helper("pickFolder", { folder: (await settings()).folder, title: T`Saqlash papkasi` }),
   update: () => helper("update"),
+  /** For the phone engine: ask this server with the page's address as the referer. */
+  pretend: ({ id, host, referer, origin }) => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id], addRules: [{ id,
+    action: { type: "modifyHeaders", requestHeaders: [{ header: "referer", operation: "set", value: referer }, /^https?:/.test(origin) ? { header: "origin", operation: "set", value: origin } : { header: "origin", operation: "remove" }] },
+    condition: { requestDomains: [host], initiatorDomains: [chrome.runtime.id], resourceTypes: ["xmlhttprequest"] } }] }),
+  /** For the phone engine: save a finished file and wait until the browser has it. undefined when it has no downloads API. */
+  async save({ url, name }) {
+    if (!chrome.downloads?.download) return undefined;
+    const id = await chrome.downloads.download({ url, filename: name });
+    for (let gone = 0; id !== undefined;) {
+      const [d] = await chrome.downloads.search({ id });
+      if (d?.state === "complete") return { id };
+      if (d?.state === "interrupted") throw new Error(d.error);
+      if (!d && ++gone > 5) return { id, unsure: true };
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  },
   addFound: ({ tabId, items }) => Promise.all(items.map((i) => addFound(tabId, i))),
 };
 
@@ -367,6 +401,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
 /** Runs of f follow each other: two at once would both add what only one may add. */
 const inTurn = (f) => { let last = Promise.resolve(); return () => (last = last.then(f, f)); };
 const menu = inTurn(async () => {
+  if (!chrome.contextMenus) return;
   await settings(); // sets the language
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: "best", title: T`Eng yuqori sifatda yuklash`, contexts: ["page", "link", "video", "audio"], documentUrlPatterns: ["http://*/*", "https://*/*"] });
@@ -378,11 +413,11 @@ chrome.runtime.onInstalled.addListener(async () => {
   await menu();
   pageButton();
 });
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
   const direct = /^https?:/.test(info.srcUrl || "") ? info.srcUrl : "";
   best({ url: info.linkUrl || direct || info.pageUrl, ...(direct && !info.linkUrl ? { referer: info.pageUrl, stream: true } : {}) }, info.linkUrl ? info.linkUrl : tab?.title, tab);
 });
-chrome.commands.onCommand.addListener((c, tab) => { if (c === "best" && /^https?:/.test(tab?.url)) best({ url: tab.url }, tab.title, tab); });
+chrome.commands?.onCommand.addListener((c, tab) => { if (c === "best" && /^https?:/.test(tab?.url)) best({ url: tab.url }, tab.title, tab); });
 
 const pageButton = inTurn(async () => {
   const { button } = await settings();
@@ -391,6 +426,7 @@ const pageButton = inTurn(async () => {
   if (!button && on) await chrome.scripting.unregisterContentScripts({ ids: ["button"] });
 });
 async function applyPanel() {
+  if (!chrome.sidePanel) return;
   const { panel } = await settings();
   await chrome.action.setPopup({ popup: panel ? "" : "popup.html" });
   await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: panel });
@@ -400,7 +436,7 @@ applyPanel();
 chrome.storage.local.get("reopen").then(async (r) => {
   if (!r.reopen) return;
   await chrome.storage.local.remove("reopen");
-  if (Date.now() - r.reopen < 15000) await chrome.action.openPopup().catch(() => {}); // no focused window
+  if (Date.now() - r.reopen < 15000) await chrome.action.openPopup?.().catch(() => {}); // no focused window
 });
 chrome.storage.onChanged.addListener((c) => {
   const was = c.settings?.oldValue, now = c.settings?.newValue;

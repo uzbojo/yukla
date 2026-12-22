@@ -12,7 +12,7 @@
   const buffers = new WeakMap(); // SourceBuffer -> {mime, ms, track, init}
   const tracks = []; // {kind, ms}
   let over = false, lastData = Date.now(), lastSeek = 0, locked = false, ends = 0;
-  const stop = (m) => { if (!over) { over = true; clearInterval(timer); post(m); } };
+  const stop = (m) => { if (!over) { over = true; bar?.remove(); clearInterval(timer); post(m); } };
 
   const same = (a, b) => a && a.length === b.length && a.every((x, i) => x === b[i]);
   const isInit = (b) => b.length > 8 && ((b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) || (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3));
@@ -48,14 +48,27 @@
   };
 
   document.addEventListener("encrypted", () => tracks.length && stop({ t: "fail", error: "DRM" }), true);
-  window.addEventListener("message", (e) => { if (e.source === window && e.data?.yukla === "stop") { over = true; clearInterval(timer); } });
+  window.addEventListener("message", (e) => { if (e.source === window && e.data?.yukla === "stop") { over = true; bar?.remove(); clearInterval(timer); } });
+
+  // On a phone the page covers the extension, so the progress stands on the page. The screen must stay on.
+  let bar, part = 0;
+  function banner() {
+    if (bar) { bar.textContent = `${cfg.note} ${Math.floor(part * 100)}%`; return; }
+    bar = Object.assign(document.createElement("div"), { style: "all:initial;position:fixed;z-index:2147483647;left:12px;right:12px;bottom:16px;padding:12px 16px;border-radius:18px;background:#1d1a2b;color:#fff;font:15px/1.4 system-ui,sans-serif;box-shadow:0 4px 18px rgb(0 0 0/.4)" });
+    document.documentElement.append(bar);
+    navigator.wakeLock?.request("screen").catch(() => {});
+  }
 
   const LEVEL = { 4320: "highres", 2160: "hd2160", 1440: "hd1440", 1080: "hd1080", 720: "hd720", 480: "large", 360: "medium", 240: "small", 144: "tiny" };
   const timer = setInterval(() => {
     const yt = document.querySelector("#movie_player, #shorts-player");
     if (yt?.classList.contains("ad-showing")) { lastData = Date.now(); return; }
     const v = [...document.querySelectorAll("video")].filter((x) => x.readyState > 0 && x.src.startsWith("blob:")).sort((a, b) => b.videoWidth - a.videoWidth)[0];
-    if (!tracks.length) return; // frames without a player stay silent
+    if (!tracks.length) { // frames without a player stay silent
+      if (cfg.mobile) { yt?.mute?.(); yt?.playVideo?.(); const x = document.querySelector("video"); if (x?.paused) { x.muted = true; x.play().catch(() => {}); } } // phones wait for a tap
+      return;
+    }
+    if (cfg.mobile) banner();
     if (Date.now() - lastData > 45000) return stop({ t: "fail", error: "STALLED" });
     if (!v) return;
     if (v.duration === Infinity) return stop({ t: "fail", error: "LIVE" });
@@ -70,6 +83,7 @@
     let end = 0;
     for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 0.3 && v.buffered.end(i) >= v.currentTime) end = v.buffered.end(i);
     post({ t: "progress", at: end, duration: v.duration });
+    part = Math.min(1, end / v.duration);
     if (end >= v.duration - 0.7) {
       if (++ends < 3) return; // let the last audio piece arrive
       const last = (kind, ms) => tracks.findLastIndex((x) => x.kind === kind && (!ms || x.ms === ms));

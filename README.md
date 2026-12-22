@@ -15,6 +15,15 @@ A free extension for Chrome, Edge and Brave on Windows. It downloads video, audi
 
 To update, replace the files and run `INSTALL.bat` again: Yukla restarts itself the next time you open its window. If you move the folder later, repeat steps 2 and 4. To remove: `INSTALL.bat -Remove`, then remove the extension from the browser.
 
+## Android
+
+Browsers that take Chrome extensions (Quetta, Lemur, Kiwi and others) get their own package. It needs no helper program: joining, converting and cutting happen inside the browser.
+
+1. `node mobile/build.mjs <new folder>` and zip what is **inside** that folder.
+2. In the phone browser open the extensions page, switch on developer mode and load the zip.
+
+What differs from the computer version: YouTube is collected from the page's own player, so keep the page open; whole playlists are not offered; subtitles inside a video are WebVTT, which not every player shows.
+
 ## Use
 
 - **Alt+Y** opens the window, **Alt+Shift+Y** downloads the page's video in the best quality at once. The same command is in the right-click menu.

@@ -253,4 +253,13 @@ export const TEXTS = {
   "Binafsha": ["Violet", "Фиалка"], "Tong": ["Dawn", "Рассвет"], "Bahor": ["Spring", "Весна"], "Muz": ["Ice", "Лёд"], "Okean": ["Ocean", "Океан"],
   "O'rmon": ["Forest", "Лес"], "Shafaq": ["Sunset", "Закат"], "Grafit": ["Graphite", "Графит"], "Tungi neon": ["Neon night", "Неон"], "Olov": ["Fire", "Огонь"],
   "Yalpiz": ["Mint", "Мята"], "Lola": ["Tulip", "Тюльпан"], "Oltin": ["Gold", "Золото"], "Lavanda": ["Lavender", "Лаванда"],
+  "Yukla shu yerda ishlayapti. Yuklash tugaguncha bu sahifani yopmang.": ["Yukla is working here. Keep this page open until the download is done.", "Yukla работает здесь. Не закрывайте эту страницу до конца загрузки."],
+  "Yukla videoni yig'moqda. Sahifani yopmang.": ["Yukla is collecting the video. Keep this page open.", "Yukla собирает видео. Не закрывайте страницу."],
+  "Sahifadagi pleyerdan olinmoqda. Sahifani yopmang.": ["Collecting from the page's player. Keep the page open.", "Собираем из плеера на странице. Не закрывайте её."],
+  "Sahifadagi videoga bir marta tegsangiz, yuklash tugmasi chiqadi.": ["Tap a video on the page once and a download button appears.", "Коснитесь видео на странице, и появится кнопка загрузки."],
+  "Fayl telefonning Yuklanmalar papkasida: {0}": ["The file is in the phone's Downloads folder: {0}", "Файл в папке «Загрузки» телефона: {0}"],
+  "Rasm telefoningizdan chiqmaydi.": ["The picture never leaves your phone.", "Картинка не покидает ваш телефон."],
+  "Telefon sekin bo'lsa, Effektsiz eng yengili.": ["If the phone is slow, No effect is the lightest.", "Если телефон медленный, «Без эффекта» легче всего."],
+  "Tizimdagidek": ["As in the system", "Как в системе"],
+  "Videoga tegilganda chiqadi va eng yuqori sifatda yuklaydi. Ochiq sahifalarni yangilang.": ["Appears when you tap a video and downloads it in the best quality. Reload pages that are already open.", "Появляется при касании видео и скачивает в лучшем качестве. Обновите открытые страницы."],
 };

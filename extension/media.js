@@ -230,7 +230,7 @@ export const streams = (found) => {
 };
 
 /** What to try after a failed download: "nosubs" | "again" | "session" | "stream" | "player" | "" (give up). */
-export function nextWay(raw, job, { session, stream }) {
+export function nextWay(raw, job, { session, stream, cuts }) {
   if (job.capture || /DRM|No space left|CANCELLED/.test(raw) || explain(raw).fix === "install") return "";
   const o = job.opts;
   if (o.subLang && /subtitle/i.test(raw)) return "nosubs"; // the video matters more than the captions inside it
@@ -239,7 +239,7 @@ export function nextWay(raw, job, { session, stream }) {
   if (session && explain(raw).fix === "cookies" && !job.src.cookies && !/(youtube\.com|youtu\.be)$/.test(new URL(job.src.url).hostname)) return "session";
   if (!job.fallback || o.playlist) return "";
   if (stream && !job.src.stream) return "stream";
-  return o.from || o.to ? "" : "player";
+  return (o.from || o.to) && !cuts ? "" : "player"; // cuts: what is collected can be cut afterwards
 }
 
 /** Turn a yt-dlp or Chrome error into {text, fix}. fix: 'cookies' | 'update' | 'install' | ''. */
