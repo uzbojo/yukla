@@ -461,6 +461,7 @@ static class Helper
         string container = S(m, "container");
         bool audio = B(m, "audioOnly"), list = B(m, "playlist");
         a.Add("-f"); a.Add(FormatSpec(S(m, "format")));
+        a.Add("-S"); a.Add("lang,quality,res,fps,hdr:12,br"); // among equals the higher bitrate wins, not the newer codec
         if (audio)
         {
             a.Add("-x"); a.Add("--audio-format"); a.Add(OneOf(container, "best mp3 m4a opus flac wav"));
@@ -496,7 +497,8 @@ static class Helper
         string name = title == "" ? "%(title).150B" + (B(m, "named") ? " [%(id).40B]" : "") : title; // links pasted together may share a title
         if (list) { a.Add("--yes-playlist"); name = "%(playlist_title,playlist_id|Playlist).80B/%(playlist_index)03d - %(title).140B"; }
         else a.AddRange(new[] { "--no-playlist", "--playlist-items", Item(m).ToString() });
-        a.Add("-o"); a.Add(name + (tag == "" || list ? "%(height& [{}p]|)s" : " [" + tag + "]") + cut + ".%(ext)s");
+        // "auto": the site may hand out another version than the one listed, so the name tells what was really taken.
+        a.Add("-o"); a.Add(name + (tag == "auto" && !list ? "%(height& [{}p|)s%(vbr,tbr& {:.0f}k|)s%(height&]|)s" : tag == "" || list ? "%(height& [{}p]|)s" : " [" + tag + "]") + cut + ".%(ext)s");
         return a;
     }
 
@@ -664,6 +666,7 @@ static class Helper
         Check(Throws(() => Seconds("1;x")), "time");
         var args = DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "title", "t" }, { "tag", "720p" }, { "from", "5" } });
         Check(args.Last() == "t [720p] (5-end).%(ext)s", "name " + args.Last());
+        Check(DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "title", "t" }, { "tag", "auto" } }).Contains("t%(height& [{}p|)s%(vbr,tbr& {:.0f}k|)s%(height&]|)s.%(ext)s"), "real name");
         Check(Throws(() => DownloadArgs(new Msg { { "format", "b" }, { "container", "exe" } })), "container");
         Check(DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "subLang", "uz,en-US" } }).Contains("^uz$,^en-US$"), "sub langs");
         Check(Throws(() => DownloadArgs(new Msg { { "format", "b" }, { "container", "mp4" }, { "subLang", "uz,--exec x;y" } })), "bad sub langs");

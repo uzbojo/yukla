@@ -13,12 +13,12 @@ A free extension for Chrome, Edge and Brave on Windows. It downloads video, audi
 3. Open `chrome://extensions` and turn on **Developer mode**.
 4. Press **Load unpacked** and choose the `extension` folder.
 
-If you move the folder later, repeat steps 2 and 4. To remove: `INSTALL.bat -Remove`, then remove the extension from the browser.
+To update, replace the files and run `INSTALL.bat` again: Yukla restarts itself the next time you open its window. If you move the folder later, repeat steps 2 and 4. To remove: `INSTALL.bat -Remove`, then remove the extension from the browser.
 
 ## Use
 
 - **Alt+Y** opens the window, **Alt+Shift+Y** downloads the page's video in the best quality at once. The same command is in the right-click menu.
-- **Video**: the best version of each quality, or all of them. MP4, MKV, WebM, MOV without re-encoding. Trim, subtitles inside the video, audio language, whole playlists.
+- **Video**: every version with its codec and bitrate, or only the best of each quality. The list is there at once on YouTube and on sites whose stream the player has loaded. MP4, MKV, WebM, MOV without re-encoding. Trim, subtitles inside the video, audio language, whole playlists.
 - **Audio**: original, MP3 320k, M4A, Opus, FLAC, WAV.
 - **Subtitles**: SRT, VTT, text, text with time, ASS, LRC, CSV, JSON. Your favourite languages are ticked in advance; turn any of them off or others on before you download. Two languages can go into one file.
 - **While a video plays**: save a frame, small window, playback speed.

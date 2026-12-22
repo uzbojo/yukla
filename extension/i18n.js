@@ -158,6 +158,8 @@ export const TEXTS = {
   "Xira shisha": ["Frosted glass", "Матовое стекло"],
   "Effektsiz": ["None", "Без эффекта"],
   "Kompyuter sekin bo'lsa, Effektsiz eng yengili.": ["On a slow computer, None is the lightest.", "На слабом компьютере легче всего без эффекта."],
+  "Subtitrlar izlanmoqda": ["Looking for subtitles", "Ищем субтитры"],
+  "Yuklash boshlandi": ["Download started", "Загрузка началась"],
   "Harakat": ["Motion", "Анимация"],
   "Windows'dagidek": ["As in Windows", "Как в Windows"],
   "Yoqilgan": ["On", "Включена"],

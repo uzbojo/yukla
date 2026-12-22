@@ -4,6 +4,7 @@ import { parse, convert, merge, FORMATS } from "../extension/subs.js";
 import * as m from "../extension/media.js";
 import { PRESETS, look, contrast, veilFor } from "../extension/themes.js";
 import { TEXTS, T, tr, setLang, uiLang } from "../extension/i18n.js";
+import { BUILD, complete } from "../extension/settings.js";
 import fs from "node:fs";
 
 const want = [{ start: 1, end: 2.5, text: "Salom & hi" }, { start: 3661.25, end: 3662, text: "ikki\nqator" }];
@@ -95,9 +96,33 @@ const yt = m.fromYouTube({ videoDetails: { title: "T", author: "A", lengthSecond
   { itag: 248, mimeType: 'video/webm; codecs="vp9"', height: 1080, width: 1920, fps: 30, qualityLabel: "1080p", averageBitrate: 2e6 },
   { itag: 251, mimeType: 'audio/webm; codecs="opus"', averageBitrate: 13e4 }] },
   captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: "uz", kind: "asr", name: { simpleText: "Uzbek" } }] } } });
-assert.deepEqual(yt.formats.map((f) => [f.format_id, m.kbps(f)]), [["248", 2000], ["251", 130]]);
+assert.deepEqual(yt.formats.map((f) => [f.format_id, m.kbps(f)]), [["137", 4000], ["248", 2000], ["251", 130]]);
 assert.equal(yt.autoSubs[0].lang, "uz");
-assert.equal(yt.formats[0].level, 1080);
+assert.deepEqual(yt.formats.map((f) => m.codec(m.isAudio(f) ? f.acodec : f.vcodec)), ["H.264", "VP9", "OPUS"]);
+assert.ok(m.videoSpec(yt.formats[1], "mp4").startsWith("248+ba[ext=m4a]/248+ba/248/bv*[height=1080][vcodec^=vp9]+ba[ext=m4a]/"));
+assert.ok(/^[A-Za-z0-9_(][\w\-.+[\]<>=/()*:,!^$~|{} @]*$/.test(m.videoSpec(yt.formats[1], "mp4"))); // what the helper lets through
+
+// Playlists read in the popup
+const hls = m.fromHls(`#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="x",URI="a.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,AVERAGE-BANDWIDTH=4000400,RESOLUTION=1920x1080,FRAME-RATE=50.000,CODECS="avc1.640028,mp4a.40.2",AUDIO="a"
+hi.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360
+lo.m3u8`);
+assert.deepEqual(hls.formats.map((f) => [m.quality(f), m.kbps(f), f.acodec]), [["1080p50", 4000.4, "none"], ["360p", 900, ""]]);
+assert.equal(hls.formats[0].format_id, "bv*[height=1080][tbr>3999][tbr<4001]");
+assert.equal(m.fromHls("#EXTM3U\n#EXTINF:4.5,\na.ts\n#EXTINF:5.5,\nb.ts\n#EXT-X-ENDLIST").duration, 10);
+assert.equal(m.fromHls("<html>"), null);
+assert.ok(m.fromHls('#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="skd://x"\n#EXT-X-STREAM-INF:BANDWIDTH=9\na').formats[0].has_drm);
+const dash = m.fromDash('<MPD mediaPresentationDuration="PT1M2.5S"><AdaptationSet mimeType="video/mp4" frameRate="30000/1001"><Representation codecs="avc1.4d" width="1280" height="720" bandwidth="2000000"/></AdaptationSet><AdaptationSet contentType="audio" lang="uz"><Representation bandwidth="128000"/></AdaptationSet></MPD>');
+assert.deepEqual([dash.duration, dash.formats.map((f) => [m.isAudio(f), m.kbps(f), f.language])], [62.5, [[false, 2000, undefined], [true, 128, "uz"]]]);
+assert.ok(m.beats(hls, dash) && !m.beats(dash, hls));
+
+// Settings of any age are completed, whoever reads them
+assert.equal(BUILD, JSON.parse(fs.readFileSync(new URL("../extension/manifest.json", import.meta.url), "utf8")).version);
+const aged = complete({ subFormat: "vtt", container: "mkv", font: "serif" }, "en");
+assert.deepEqual([aged.ui, aged.motion, aged.font, aged.size, aged.favSubs, aged.favVideo, aged.favLangs], ["uz", "on", "Sitka Text", 14, ["vtt"], ["mkv"], ["uz", "en", "ru"]]);
+assert.deepEqual([complete({}, "ru").ui, complete({}, "ru").favLangs], ["auto", ["ru", "en"]]);
 
 // Subtitles ticked by the user
 const subs = [{ key: "m:uz", lang: "uz" }, { key: "m:en", lang: "en" }, { key: "u1", lang: "ru" }];

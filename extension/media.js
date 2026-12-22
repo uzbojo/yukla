@@ -108,12 +108,18 @@ export function containers(f) {
 
 /** yt-dlp format expression for one chosen video row. */
 export function videoSpec(f, container, lang) {
-  if (f.acodec !== "none") return f.format_id;
   const l = lang ? `[language=${lang}]` : "";
   const ext = container === "webm" ? "[ext=webm]" : container === "mkv" ? "" : "[ext=m4a]";
-  const audio = [...new Set([`ba${l}${ext}`, `ba${l}`, "ba"])].map((a) => `${f.format_id}+${a}`);
-  return [...audio, f.format_id].join("/");
+  const sound = [...new Set([`ba${l}${ext}`, `ba${l}`, "ba"])];
+  const quick = f.format_id.startsWith("bv*"); // named by its properties: it may turn out to hold the sound itself
+  if (f.acodec !== "none" && !quick) return f.format_id;
+  const ways = [f.format_id];
+  if (f.near?.height) ways.push(`bv*[height=${f.near.height}][vcodec^=${f.near.vcodec}]`, `bv*[height=${f.near.height}]`, `bv*[height<=${f.near.height}]`);
+  if (quick && f.height) ways.push(`bv*[height=${f.height}]`, `bv*[height<=${f.height}]`);
+  return [...ways.flatMap((v) => [...sound.map((x) => `${v}+${x}`), v]), ...(f.near || quick ? ["b"] : [])].join("/");
 }
+/** The same for one sound track. */
+export const audioSpec = (f) => (f.near ? [...(f.near.language ? [`ba[format_id^=${f.format_id}][language=${f.near.language}]`] : []), f.format_id, `ba[format_id^=${f.format_id}]`, "ba", "b"].join("/") : /^(ba|bv)/.test(f.format_id) ? `${f.format_id}/ba/b` : f.format_id);
 export function bestSpec(limit, container) {
   const h = limit ? `[height<=${limit}]` : "";
   return [...new Set([...(container === "mkv" ? [] : [`bv*${h}+ba[ext=m4a]`]), `bv*${h}+ba`, `b${h}`, "bv*+ba", "b"])].join("/");
@@ -139,29 +145,82 @@ export function fmtTime(s) {
   return s >= 3600 ? `${Math.floor(s / 3600)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}` : `${Math.floor(s / 60)}:${p(s % 60)}`;
 }
 
-/** Our info shape from the player data a YouTube page already holds. One row per height: the player picks the codec. */
+/** Our info shape from the player data a YouTube page already holds: every version with its codec and real bitrate. */
 export function fromYouTube(r) {
-  const all = r.streamingData?.adaptiveFormats || [];
-  const rate = (f) => (f.averageBitrate || f.bitrate || 0) / 1000;
-  const rank = (f) => ["av01", "vp9", "vp09"].findIndex((c) => f.mimeType.includes(c)) >= 0 ? 1 : 0;
-  const rows = new Map();
-  for (const f of all.filter((x) => x.height)) {
-    const old = rows.get(f.qualityLabel);
-    if (!old || rank(f) > rank(old) || (rank(f) === rank(old) && rate(f) > rate(old))) rows.set(f.qualityLabel, f);
-  }
-  const sound = all.filter((f) => f.mimeType.startsWith("audio")).sort((a, b) => rate(b) - rate(a))[0];
-  const base = (f) => ({ format_id: String(f.itag), tbr: rate(f), filesize: Number(f.contentLength) || 0 });
-  const tracks = r.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-  const sub = (t) => ({ lang: t.languageCode, name: t.name?.simpleText || t.name?.runs?.[0]?.text || t.languageCode });
+  const seen = new Set();
+  const formats = (r.streamingData?.adaptiveFormats || []).filter((f) => !f.isDrc && !/drc/i.test(f.xtags || "")).map((f) => {
+    const lang = f.audioTrack?.id?.split(".")[0], video = f.mimeType.startsWith("video"), c = /codecs="([^"]+)/.exec(f.mimeType)?.[1] || "";
+    return {
+      format_id: String(f.itag), tbr: (f.averageBitrate || f.bitrate || 0) / 1000, filesize: Number(f.contentLength) || 0,
+      vcodec: video ? c : "none", acodec: video ? "none" : c,
+      ...(video ? { width: f.width, height: f.height, fps: f.fps, dynamic_range: /HDR/.test(f.qualityLabel) ? "HDR" : "" } : { language: lang, language_preference: f.audioTrack ? (f.audioTrack.audioIsDefault ? 10 : -1) : 0 }),
+      // The downloader may be offered other versions than the page: then the nearest one.
+      near: video ? { height: f.height, vcodec: c.split(".")[0] } : { language: lang },
+    };
+  }).filter((f) => { const k = f.format_id + (f.language || ""); return !seen.has(k) && seen.add(k); });
+  const list = r.captions?.playerCaptionsTracklistRenderer || {}, tracks = list.captionTracks || [];
+  const label = (t) => t?.simpleText || t?.runs?.[0]?.text;
+  const sub = (t) => ({ lang: t.languageCode, name: label(t.name) || t.languageCode });
+  const base = tracks.find((t) => t.kind === "asr" && t.isTranslatable !== false) || tracks.find((t) => t.isTranslatable);
+  const translated = base ? (list.translationLanguages || []).filter((l) => !tracks.some((t) => t.languageCode === l.languageCode))
+    .map((l) => ({ lang: l.languageCode, name: label(l.languageName) || l.languageCode, from: { lang: base.languageCode, auto: base.kind === "asr" } })) : [];
   return {
     page: true, title: r.videoDetails.title, uploader: r.videoDetails.author, duration: Number(r.videoDetails.lengthSeconds), live: !!r.videoDetails.isLive,
-    thumbnail: r.videoDetails.thumbnail?.thumbnails?.at(-1)?.url || "",
-    formats: [
-      ...[...rows.values()].map((f) => ({ ...base(f), width: f.width, height: f.height, fps: f.fps, level: parseInt(f.qualityLabel), vcodec: "page", acodec: "none", dynamic_range: /HDR/.test(f.qualityLabel) ? "HDR" : "" })),
-      ...(sound ? [{ ...base(sound), vcodec: "none", acodec: /codecs="([^"]+)/.exec(sound.mimeType)?.[1] || "" }] : []),
-    ],
-    subs: tracks.filter((t) => t.kind !== "asr").map(sub), autoSubs: tracks.filter((t) => t.kind === "asr").map(sub),
+    thumbnail: r.videoDetails.thumbnail?.thumbnails?.at(-1)?.url || "", formats,
+    subs: tracks.filter((t) => t.kind !== "asr").map(sub), autoSubs: [...tracks.filter((t) => t.kind === "asr").map(sub), ...translated],
   };
+}
+
+/** The versions an HLS playlist offers: {formats, duration, live}. A playlist of segments is one version of unknown quality. */
+export function fromHls(text) {
+  if (!text.trimStart().startsWith("#EXTM3U")) return null;
+  const attrs = (line) => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g)].map(([, k, v]) => [k, v.replace(/^"|"$/g, "")]));
+  const lines = text.split(/\r?\n/), of = (tag) => lines.filter((l) => l.startsWith(tag)).map((l) => attrs(l.slice(tag.length)));
+  const has_drm = /#EXT-X-(SESSION-)?KEY:.*(SAMPLE-AES|widevine|playready|fairplay|streamingkeydelivery)/i.test(text);
+  const media = of("#EXT-X-MEDIA:");
+  const formats = of("#EXT-X-STREAM-INF:").map((a) => {
+    const codecs = (a.CODECS || "").split(",").map((c) => c.trim()), v = codecs.find((c) => /^(avc|hvc|hev|vp|av01|dvh)/.test(c)), s = codecs.find((c) => /^(mp4a|ac-3|ec-3|opus|flac)/i.test(c));
+    const [width, height] = (a.RESOLUTION || "").split("x").map(Number), apart = media.some((x) => x.TYPE === "AUDIO" && x["GROUP-ID"] === a.AUDIO && x.URI);
+    // Rounded the way yt-dlp counts it, so that the row can be found again there.
+    return { tbr: Number(a["AVERAGE-BANDWIDTH"] || a.BANDWIDTH || 0) / 1000, width: width || undefined, height: height || undefined, fps: Number(a["FRAME-RATE"]) || undefined,
+      vcodec: v || (s && !height && codecs.length ? "none" : ""), acodec: apart ? "none" : s || "", dynamic_range: /PQ|HLG/.test(a["VIDEO-RANGE"]) ? "HDR" : "", has_drm };
+  }).filter((f, i, all) => all.findIndex((x) => x.tbr === f.tbr && x.height === f.height && x.vcodec === f.vcodec) === i).map((f) => ({ ...f, format_id: specOf(f) }));
+  const subs = media.filter((x) => x.TYPE === "SUBTITLES" && x.URI).map((x) => ({ lang: x.LANGUAGE || x.NAME, name: x.NAME })).filter((x, i, all) => all.findIndex((y) => y.lang === x.lang) === i);
+  if (formats.length) return { formats, subs, duration: 0, live: false };
+  const duration = lines.reduce((n, l) => n + (l.startsWith("#EXTINF:") ? parseFloat(l.slice(8)) || 0 : 0), 0);
+  return duration ? { formats: [{ format_id: "b/bv*+ba", vcodec: "", acodec: "", has_drm }], duration, live: !text.includes("#EXT-X-ENDLIST") } : null;
+}
+
+/** The versions in a DASH manifest, same shape as fromHls(). */
+export function fromDash(text) {
+  if (!/<MPD[\s>]/.test(text)) return null;
+  const attrs = (tag) => Object.fromEntries([...tag.matchAll(/([\w:]+)="([^"]*)"/g)].map(([, k, v]) => [k, v]));
+  const rate = (r) => { const [a, b = 1] = (r || "").split("/").map(Number); return a / b || undefined; };
+  const formats = [];
+  for (const set of text.match(/<AdaptationSet[\s\S]*?<\/AdaptationSet>/g) || []) {
+    const outer = attrs(/<AdaptationSet[^>]*>/.exec(set)[0]);
+    for (const tag of set.match(/<Representation[^>]*>/g) || []) {
+      const a = { ...outer, ...attrs(tag) }, type = a.mimeType || a.contentType || "", audio = type.startsWith("audio");
+      if (!audio && !type.startsWith("video")) continue;
+      const f = { tbr: Number(a.bandwidth || 0) / 1000, vcodec: audio ? "none" : a.codecs || "", acodec: audio ? a.codecs || "mp4a" : "none", has_drm: set.includes("<ContentProtection"),
+        ...(audio ? { language: a.lang } : { width: Number(a.width) || undefined, height: Number(a.height) || undefined, fps: rate(a.frameRate) }) };
+      formats.push({ ...f, format_id: specOf(f) });
+    }
+  }
+  const t = /mediaPresentationDuration="P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?"/.exec(text);
+  return formats.length ? { formats, duration: t ? (t[1] || 0) * 86400 + (t[2] || 0) * 3600 + (t[3] || 0) * 60 + Number(t[4] || 0) : 0, live: /type="dynamic"/.test(text) } : null;
+}
+/** Names a version by its height and bitrate, for when the downloader has not numbered it yet. */
+function specOf(f) {
+  const near = f.tbr ? `[tbr>${(f.tbr - 1).toFixed(0)}][tbr<${(f.tbr + 1).toFixed(0)}]` : "";
+  if (f.vcodec === "none") return `ba${near}`;
+  return `bv*${f.height ? `[height=${f.height}]` : ""}${near}`;
+}
+/** Of two lists of versions, is the first the better one? */
+export function beats(a, b) {
+  const top = (x) => { const v = sortVideo(x.formats, "quality")[0]; return v ? [shortSide(v), kbps(v)] : [0, 0]; };
+  const [p, q] = [top(a), top(b)];
+  return p[0] !== q[0] ? p[0] > q[0] : p[1] > q[1];
 }
 
 /** Streams the page requested, most complete first. */

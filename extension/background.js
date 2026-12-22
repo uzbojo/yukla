@@ -1,31 +1,11 @@
 // Service worker: watches the network for media and subtitles, talks to the native helper, runs the download queue.
-import { T, K, setLang, uiLang } from "./i18n.js";
+import { T, K } from "./i18n.js";
+import { BUILD, readSettings as settings } from "./settings.js";
 import { classify, dedupeKey, bestSpec, explain, nextWay, streams } from "./media.js";
 
 const HOST = "uz.yukla.helper";
 const PARALLEL = 3;
 const HISTORY = 100;
-const DEFAULTS = {
-  ui: "auto", theme: "system", themes: [], effect: "liquid", motion: "auto", font: "", size: 14, back: "cover", blur: 6, veil: 40, tones: null, button: false,
-  favSubs: ["srt"], favVideo: ["mp4"], favAudio: ["mp3", "best"],
-  limit: 0, sort: "quality", folder: "", metadata: true, withSubs: false, session: false, panel: false,
-};
-
-async function settings() {
-  const old = (await chrome.storage.local.get("settings")).settings || {};
-  // Up to 1.2 there was one format of each kind.
-  if (!old.favSubs && old.subFormat) old.favSubs = [old.subFormat];
-  if (!old.favVideo && old.container) old.favVideo = [old.container];
-  // Up to 1.3 a font was one of four names.
-  old.font = { system: "", bahn: "Bahnschrift", serif: "Sitka Text", mono: "Cascadia Mono" }[old.font] ?? old.font ?? "";
-  // Up to 1.3 there was only Uzbek: whoever has settings from then keeps it, and gets the motion they asked for.
-  if (Object.keys(old).length && !old.ui) Object.assign(old, { ui: "uz", motion: "on" });
-  const s = { ...DEFAULTS, ...old };
-  const lang = setLang(uiLang(s.ui, chrome.i18n.getUILanguage()));
-  s.favLangs ||= { uz: ["uz", "en", "ru"], ru: ["ru", "en"], en: ["en"] }[lang];
-  return s;
-}
-
 // ---- detected media, per tab ----
 
 let found = {}; // tabId -> [{url, kind, ext, size, referer, origin}]
@@ -260,7 +240,7 @@ async function another(job, raw) {
     job.opts = { ...opts, title: opts.title || job.title, format: opts.audioOnly ? "ba/b" : bestSpec(job.height || s.limit, opts.container) };
     job.note = K`Sayt rad etdi, sahifadagi oqimdan olinmoqda.`;
   }
-  if (way === "player") { job.capture = true; job.opts = { ...job.opts, title: job.opts.title || job.title }; job.note = K`Sayt rad etdi, sahifadagi pleyerdan olinmoqda. Sahifani yopmang.`; }
+  if (way === "player") { job.capture = true; job.opts = { ...job.opts, title: job.opts.title || job.title, ...(job.opts.audioOnly ? {} : { tag: job.height ? `${job.height}p` : "" }) }; job.note = K`Sayt rad etdi, sahifadagi pleyerdan olinmoqda. Sahifani yopmang.`; }
   return true;
 }
 
@@ -343,7 +323,7 @@ chrome.runtime.onConnect.addListener((p) => {
 const actions = {
   async state({ tabId }) {
     await Promise.all([foundReady, jobsReady]);
-    return { found: found[tabId] || [], jobs, settings: await settings() };
+    return { found: found[tabId] || [], jobs, build: BUILD };
   },
   hello: () => helper("hello"),
   probe: ({ src, fresh }) => probe(src, fresh),
@@ -384,11 +364,13 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
 
 // ---- shortcuts, context menu ----
 
-async function menu() {
+/** Runs of f follow each other: two at once would both add what only one may add. */
+const inTurn = (f) => { let last = Promise.resolve(); return () => (last = last.then(f, f)); };
+const menu = inTurn(async () => {
   await settings(); // sets the language
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: "best", title: T`Eng yuqori sifatda yuklash`, contexts: ["page", "link", "video", "audio"], documentUrlPatterns: ["http://*/*", "https://*/*"] });
-}
+});
 chrome.runtime.onInstalled.addListener(async () => {
   const old = await chrome.storage.local.get(["settings", "jobs"]);
   // Marks a new user. One with downloads but no settings comes from 1.3, see settings().
@@ -402,18 +384,24 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 chrome.commands.onCommand.addListener((c, tab) => { if (c === "best" && /^https?:/.test(tab?.url)) best({ url: tab.url }, tab.title, tab); });
 
-async function pageButton() {
+const pageButton = inTurn(async () => {
   const { button } = await settings();
   const on = (await chrome.scripting.getRegisteredContentScripts({ ids: ["button"] })).length > 0;
   if (button && !on) await chrome.scripting.registerContentScripts([{ id: "button", js: ["button.js"], matches: ["http://*/*", "https://*/*"], allFrames: true, runAt: "document_idle" }]);
   if (!button && on) await chrome.scripting.unregisterContentScripts({ ids: ["button"] });
-}
+});
 async function applyPanel() {
   const { panel } = await settings();
   await chrome.action.setPopup({ popup: panel ? "" : "popup.html" });
   await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: panel });
 }
 applyPanel();
+// The popup restarted the extension to finish an update, see open() in popup.js.
+chrome.storage.local.get("reopen").then(async (r) => {
+  if (!r.reopen) return;
+  await chrome.storage.local.remove("reopen");
+  if (Date.now() - r.reopen < 15000) await chrome.action.openPopup().catch(() => {}); // no focused window
+});
 chrome.storage.onChanged.addListener((c) => {
   const was = c.settings?.oldValue, now = c.settings?.newValue;
   if (!now) return;

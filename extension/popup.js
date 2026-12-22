@@ -1,5 +1,6 @@
 import { T, tr, setLang, uiLang } from "./i18n.js";
 import * as m from "./media.js";
+import { BUILD, readSettings } from "./settings.js";
 import { FORMATS, parse, convert, merge } from "./subs.js";
 import { PRESETS, FONTS, look, veilFor } from "./themes.js";
 import { glass, reshape } from "./glass.js";
@@ -27,10 +28,10 @@ const BARS = { "H.264": "--h264", VP9: "--vp9", VP8: "--vp9", AV1: "--av1", "H.2
 
 let tab, settings, found = [], jobs = [];
 let view = "video", settleTabs, settleSettings;
-let src = null, info = null, failure = null, loading = false, run = 0;
-let pick = {}; // chosen rows: {video, audio}; ticks in the subtitle list: {subs: Map key -> language, formats}
+let src = null, info = null, failure = null, loading = false, asking = false, run = 0; // asking: the downloader is still at it, though something may be shown already
+let pick = {}; // chosen rows: {video, audio}, byHand once the user chose the video; ticks in the subtitle list: {subs: Map key -> language, formats}
 let extra = { lang: "", subs: undefined, from: "", to: "", playlist: false, open: false };
-let allRows = false, allLangs = false; // short lists first
+let allLangs = false; // short list first
 let subQuery = "", preview = "", busy = "";
 let live = []; // subtitles read from the player's own text tracks: {key, name, lang, cues, upTo}
 const peeked = new Map(); // subtitle key -> first words, or false when it is not a subtitle
@@ -41,35 +42,75 @@ const cueCache = new Map();
 const streams = () => m.streams(found);
 const asSource = (f, auto) => ({ url: f.url, referer: f.referer || tab.url, origin: f.origin, stream: true, auto });
 
-async function load(next, { fresh = false, auto = false } = {}) {
+let settled; // the promise of the latest load
+const load = (...args) => (settled = loadFrom(...args));
+async function loadFrom(next, { fresh = false, auto = false } = {}) {
   const mine = ++run;
-  src = next; info = null; failure = null; loading = true; pick = {}; preview = "";
-  allRows = false; allLangs = false;
-  Object.assign(extra, { lang: "", subs: undefined, from: "", to: "", playlist: false });
+  // Going on with the stream that is already shown keeps the list and the choices.
+  const shown = info?.quick && next.url === info.quick.url && info;
+  src = next; info = shown || null; failure = null; loading = !shown; asking = false; preview = "";
+  if (!shown) {
+    pick = {}; allLangs = false;
+    Object.assign(extra, { lang: "", subs: undefined, from: "", to: "", playlist: false });
+  }
   $("url").value = src.url;
   render();
-  if (!src.stream && src.url === tab?.url) {
-    // The page already knows its formats: show them at once, without asking YouTube anything.
-    const page = await readPage();
-    if (mine !== run) return;
-    if (page) { info = page; loading = false; render(); }
+  // A YouTube page already holds every format with its bitrate. Asking YouTube again takes seconds and gets the user rate limited.
+  const page = !src.stream && !src.cookies && src.url === tab?.url && await readPage();
+  if (mine !== run) return;
+  if (page) {
+    info = page; loading = false; render();
+    return ask("hello").catch((e) => { if (mine === run && m.explain(e.message).fix === "install") { info = null; failure = { raw: e.message, ...m.explain(e.message) }; render(); } });
   }
+  glance();
+  asking = true;
   try {
     const r = await ask("probe", { src, fresh });
     if (mine !== run) return;
-    const chosen = info && pick.video && m.quality(pick.video);
-    info = r;
-    pick = { subs: pick.subs, formats: pick.formats }; // ticks made meanwhile stay
-    if (chosen) pick.video = m.sortVideo(r.formats, "quality").find((f) => m.quality(f) === chosen); // keep the row the user is on
+    if (!info?.quick || !m.beats(info, r)) {
+      const chosen = pick.byHand && m.quality(pick.video);
+      info = r;
+      pick = { subs: pick.subs, formats: pick.formats }; // ticks made meanwhile stay
+      if (chosen && (pick.video = m.sortVideo(r.formats, "quality").find((f) => m.quality(f) === chosen))) pick.byHand = true;
+    }
   } catch (e) {
-    if (mine !== run || (info && m.explain(e.message).fix !== "install")) return; // page data is enough to go on
-    info = null;
-    failure = { raw: e.message, ...m.explain(e.message) };
-    // The page itself gave nothing: try what the player actually requested.
-    if (auto && failure.fix !== "install" && streams().length) return load(asSource(streams()[0], true));
+    if (mine !== run) return;
+    const why = m.explain(e.message);
+    if (!info || why.fix === "install") { info = null; failure = { raw: e.message, ...why }; }
+    // The page itself gave nothing: go on with what the player actually requested.
+    if (auto && why.fix !== "install" && streams().length) return load(info?.quick || asSource(streams()[0], true));
   }
-  loading = false;
+  loading = asking = false;
   render();
+}
+/** While the downloader works out the page, show what the player's own playlists and files already say. */
+let glancing = 0;
+async function glance() {
+  const mine = run, turn = ++glancing;
+  if (!(loading || info?.quick) || src?.item > 1 || (!src?.stream && src?.url !== tab?.url)) return;
+  const list = (src.stream ? [found.find((f) => f.url === src.url) || { ...src, ...m.classify(src.url) }] : streams().filter((f) => !f.stale)).slice(0, 6);
+  if (!list.length) return;
+  const [playing] = (await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: sample }).catch(() => [])).map((x) => x.result).filter(Boolean).sort((a, b) => b.w - a.w);
+  const read = await Promise.all(list.map((f) => about(f, playing, list.length === 1).then((r) => r && { ...r, quick: asSource(f, true) }, () => null)));
+  const best = read.filter((r) => r?.formats.some((f) => !f.has_drm)).reduce((a, b) => (a && !m.beats(b, a) ? a : b), null);
+  if (mine !== run || turn !== glancing || !best || !(loading || info?.quick)) return;
+  if (info && !m.beats(best, info)) return;
+  info = { title: tab.title, uploader: "", thumbnail: "", subs: [], autoSubs: [], ...best, duration: best.duration || playing?.d || 0 };
+  loading = false;
+  if (!pick.byHand) delete pick.video;
+  delete pick.audio;
+  render();
+}
+const manifests = new Map(); // address -> text
+async function about(f, playing, only) {
+  if (f.kind === "file") {
+    const mine = playing && (only || playing.src === f.url), audio = /^(mp3|m4a|ogg|opus|flac|wav|aac)$/.test(f.ext), d = mine ? playing.d : 0;
+    return { duration: d, formats: [{ format_id: "b/bv*+ba", filesize: f.size, tbr: f.size && d ? (f.size * 8) / d / 1000 : 0, vcodec: audio ? "none" : f.ext === "webm" ? "vp8" : "", acodec: audio ? f.ext : "", ...(mine && !audio ? { width: playing.w, height: playing.h } : {}) }] };
+  }
+  if (!manifests.has(f.url)) manifests.set(f.url, await fetchText(f.url));
+  const r = (f.kind === "hls" ? m.fromHls : m.fromDash)(manifests.get(f.url));
+  if (r?.formats.length === 1 && !r.formats[0].height && playing && only) Object.assign(r.formats[0], { width: playing.w, height: playing.h });
+  return r;
 }
 
 const YT = /^https:\/\/(www|m)\.youtube\.com\/(watch|shorts\/)/;
@@ -141,7 +182,7 @@ function renderSources() {
 
 /** What to show when there are no formats yet. */
 function status() {
-  if (loading) return h("div.empty", {}, h("strong", { textContent: T`Formatlar o'qilmoqda` }), h("div.wait"), h("p.muted", { textContent: T`Odatda 5-15 soniya.` }));
+  if (loading || asking) return h("div.empty", {}, h("strong", { textContent: T`Formatlar o'qilmoqda` }), h("div.wait"), h("p.muted", { textContent: T`Odatda 5-15 soniya.` }));
   if (!failure) return h("div.empty", {}, h("strong", { textContent: T`Video sahifasini oching` }), h("p.muted", { textContent: T`Yoki yuqoridagi maydonga video havolasini qo'yib, Enter bosing.` }));
   if (failure.fix === "install") return h("div.empty", {},
     h("strong", { textContent: failure.text }),
@@ -196,7 +237,7 @@ function videoView() {
   const short = m.compact(sorted, settings.favVideo[0]);
   pick.video ||= m.preferred(short, Number(settings.limit));
   const f = pick.video;
-  const full = allRows || !short.includes(f);
+  const full = settings.allRows || !short.includes(f);
   const list = full ? m.sortVideo(info.formats, settings.sort, info.duration) : short;
   const top = Math.max(...list.map(m.kbps), 1);
   const sort = h("label", { textContent: T`Tartib: ` }, h("select", { onchange: (e) => setting("sort", e.target.value) },
@@ -204,35 +245,35 @@ function videoView() {
   const body = [full && h("div.bar-top", {}, h("span", { textContent: T`${list.length} ta variant` }), sort), ...list.map((x) => {
     const c = m.codec(x.vcodec);
     // Square root keeps low bitrates visible next to 4K ones.
-    return rung("v", x === f, () => { pick.video = x; render(); }, tr(m.quality(x)), BARS[c], Math.sqrt(m.kbps(x) / top),
-      [info.page ? "" : c, x.dynamic_range && x.dynamic_range !== "SDR" && x.dynamic_range, x.acodec === "none" ? "" : T`ovozi bilan`].filter(Boolean).join(", "),
+    return rung("v", x === f, () => { pick.video = x; pick.byHand = true; render(); }, tr(m.quality(x)), BARS[c], Math.sqrt(m.kbps(x) / top),
+      [c, x.dynamic_range && x.dynamic_range !== "SDR" && x.dynamic_range, x.acodec === "none" ? "" : T`ovozi bilan`].filter(Boolean).join(", "),
       m.fmtRate(m.kbps(x)), m.fmtSize(m.bytes(x, info.duration)));
-  }), sorted.length > short.length && h("button.more", { textContent: full ? T`Faqat eng yaxshilarini ko'rsatish` : T`Barcha ${sorted.length} ta variant`, onclick: () => { allRows = !full; if (full) pick.video = short.find((x) => m.quality(x) === m.quality(f)); render(); } })];
+  }), sorted.length > short.length && h("button.more", { textContent: full ? T`Faqat eng yaxshilarini ko'rsatish` : T`Barcha ${sorted.length} ta variant`, onclick: () => { if (full) pick.video = short.find((x) => m.quality(x) === m.quality(f)); setting("allRows", !full); } })];
 
   const can = m.containers(f);
   const favs = settings.favVideo.filter((c) => can.includes(c));
   if (!favs.length) favs.push(can.includes("mp4") ? "mp4" : "mkv");
-  const get = (c) => {
-    if (info.page) return record(f, { container: c, tag: m.quality(f) }, `${m.quality(f)} ${c.toUpperCase()}`);
+  const get = async (c) => {
+    if (asking && settings.withSubs) { toast(T`Subtitrlar izlanmoqda`, 20000); await settled; toast(T`Yuklash boshlandi`); } // the quick list may not know them yet
+    const f = pick.video;
     const side = Math.min(f.width || 1e5, f.height || 1e5);
-    return start({ format: extra.playlist ? m.bestSpec(side < 1e5 ? side : 0, c) : m.videoSpec(f, c, extra.lang), container: c, playlist: extra.playlist, tag: tagOf(f), ...subOpts() }, `${m.quality(f)} ${c.toUpperCase()}`);
+    return start({ format: extra.playlist ? m.bestSpec(side < 1e5 ? side : 0, c) : m.videoSpec(f, c, extra.lang), container: c, playlist: extra.playlist, tag: info.page ? "auto" : tagOf(f), ...subOpts() }, `${m.quality(f)} ${c.toUpperCase()}`);
   };
   const others = ["mp4", "mkv", "webm", "mov"].filter((c) => can.includes(c) && !favs.includes(c));
   const langs = [...new Set(info.formats.filter(m.isAudio).map((a) => a.language).filter(Boolean))];
   const subs = allSubs().filter((s) => !s.url && !s.cues);
   const time = (key, label) => h("input.field", { value: extra[key], placeholder: label, ariaLabel: label, oninput: (e) => { extra[key] = e.target.value; } });
-  const more = h("details", { open: extra.open, ontoggle: (e) => { extra.open = e.target.open; } }, h("summary", { textContent: info.page ? T`Boshqa format` : T`Boshqa format, kesish, subtitr` }),
+  const more = h("details", { open: extra.open, ontoggle: (e) => { extra.open = e.target.open; } }, h("summary", { textContent: T`Boshqa format, kesish, subtitr` }),
     h("div.extra", {},
       others.length > 0 && [h("span", { textContent: T`Format` }), h("div.row", {}, others.map((c) => h("button.plain", { textContent: c.toUpperCase(), onclick: () => get(c) })))],
-      !info.page && [h("span", { textContent: T`Kesib olish` }), h("div.pair", {}, time("from", T`boshi, 0:30`), time("to", T`oxiri, 1:45`))],
-      !info.page && langs.length > 1 && [h("span", { textContent: T`Audio tili` }), h("select", { ariaLabel: T`Audio tili`, onchange: (e) => { extra.lang = e.target.value; } }, option("", T`Asl til`, extra.lang), langs.map((l) => option(l, langName(l), extra.lang)))],
-      !info.page && subs.length > 0 && [h("span", { textContent: T`Ichiga subtitr` }), ticks(T`Video ichiga subtitr`, [...new Set([...favSubs(subs), ...embedded(subs)])].map((s) => [s, s.name]), embedded(subs), (list) => { extra.subs = marks(list); render(); }, [T`Boshqa til`, subs.map((s) => [s, s.name])])],
-      !info.page && hasPlaylist() && [h("span", { textContent: T`Pleylist` }), h("label", {}, h("input", { type: "checkbox", checked: extra.playlist, onchange: (e) => { extra.playlist = e.target.checked; render(); } }), ` ${T`hammasini yuklash`}`)]));
+      [h("span", { textContent: T`Kesib olish` }), h("div.pair", {}, time("from", T`boshi, 0:30`), time("to", T`oxiri, 1:45`))],
+      langs.length > 1 && [h("span", { textContent: T`Audio tili` }), h("select", { ariaLabel: T`Audio tili`, onchange: (e) => { extra.lang = e.target.value; } }, option("", T`Asl til`, extra.lang), langs.map((l) => option(l, langName(l), extra.lang)))],
+      subs.length > 0 && [h("span", { textContent: T`Ichiga subtitr` }), ticks(T`Video ichiga subtitr`, [...new Set([...favSubs(subs), ...embedded(subs)])].map((s) => [s, s.name]), embedded(subs), (list) => { extra.subs = marks(list); render(); }, [T`Boshqa til`, subs.map((s) => [s, s.name])])],
+      hasPlaylist() && [h("span", { textContent: T`Pleylist` }), h("label", {}, h("input", { type: "checkbox", checked: extra.playlist, onchange: (e) => { extra.playlist = e.target.checked; render(); } }), ` ${T`hammasini yuklash`}`)]));
   const size = m.fmtSize(m.bytes(f, info.duration));
   return [body, [
     goButtons(favs.map((c, i) => [i ? c.toUpperCase() : extra.playlist ? T`Pleylist, ${m.quality(f)} gacha, ${c.toUpperCase()}` : T`${`${tr(m.quality(f))} ${c.toUpperCase()}`} yuklash`, !i && !extra.playlist && size, () => get(c)])),
-    info.page && h("p.muted", { textContent: T`Sahifa qayta ochiladi va video tez o'tkaziladi. Tugaguncha uni yopmang.` }),
-    (!info.page || others.length > 0) && more]];
+    more]];
 }
 const tagOf = (f) => `${m.quality(f)}${m.kbps(f) ? ` ${Math.round(m.kbps(f))}k` : ""}`;
 const marks = (list) => new Map(list.map((s) => [s.key, s.lang]));
@@ -263,7 +304,7 @@ function audioView() {
   const body = list.map((x) => rung("a", x === f, () => { pick.audio = x; render(); }, m.codec(x.acodec) || "Audio", BARS[m.codec(x.acodec)], rate(x) / top,
     [m.isAudio(x) ? "" : T`videodan ajratiladi`, x.language && langName(x.language)].filter(Boolean).join(", "), m.fmtRate(rate(x)), m.isAudio(x) ? m.fmtSize(m.bytes(x, info.duration)) : ""));
   const NAMES = { best: T`Asl holida`, mp3: "MP3", m4a: "M4A", opus: "Opus", flac: "FLAC", wav: "WAV" };
-  const get = (c) => info.page ? record(null, { container: c, audioOnly: true, tag: "audio" }, "Audio") : start({ format: f.format_id, container: c, audioOnly: true, tag: rate(f) ? `${Math.round(rate(f))}k` : "audio" }, `Audio, ${c === "best" ? m.codec(f.acodec) || T`asl` : NAMES[c]}`);
+  const get = (c) => start({ format: m.audioSpec(f), container: c, audioOnly: true, tag: rate(f) ? `${Math.round(rate(f))}k` : "audio" }, `Audio, ${c === "best" ? m.codec(f.acodec) || T`asl` : NAMES[c]}`);
   const others = Object.keys(NAMES).filter((c) => !settings.favAudio.includes(c));
   return [body, [
     goButtons(settings.favAudio.map((c, i) => [i ? NAMES[c] : T`${NAMES[c]} yuklash`, "", () => get(c)])),
@@ -291,7 +332,7 @@ const isLang = (s, l) => {
 const favSubs = (list) => settings.favLangs.map((l) => list.find((s) => isLang(s, l) && !s.auto) || list.find((s) => isLang(s, l))).filter(Boolean);
 /** Manual tracks first, then what the page loaded, then automatic ones with the original language leading. */
 function allSubs() {
-  const nice = (s, auto) => ({ key: `${auto ? "a" : "m"}:${s.lang}`, lang: s.lang, auto, name: /^[a-z]{2,3}(-\w+)*$/i.test(s.lang) ? langName(s.lang.replace(/-orig$/, "")) : s.name || s.lang, note: auto ? (/-orig$/.test(s.lang) ? T`avtomatik, asl til` : T`avtomatik`) : T`muallifniki` });
+  const nice = (s, auto) => ({ key: `${auto ? "a" : "m"}:${s.lang}`, lang: s.lang, auto, from: s.from, name: /^[a-z]{2,3}(-\w+)*$/i.test(s.lang) ? langName(s.lang.replace(/-orig$/, "")) : s.name || s.lang, note: auto ? (/-orig$/.test(s.lang) ? T`avtomatik, asl til` : T`avtomatik`) : T`muallifniki` });
   const weight = (s) => (/-orig$/.test(s.lang) ? 0 : 1);
   return [
     ...(info?.subs || []).map((s) => nice(s, false)).sort((a, b) => weight(a) - weight(b)),
@@ -323,10 +364,10 @@ async function peek(list) {
 
 function subsView() {
   const page = pageSubs();
-  // yt-dlp lists the page's own tracks too: show each language once.
-  const all = allSubs().filter((s) => s.url || s.cues || s.auto || info?.page || !page.some((p) => p.lang && p.lang === s.lang));
+  // The page's own tracks are in the full list too: show each language once.
+  const all = allSubs().filter((s) => info?.page ? !s.url : s.url || s.cues || s.auto || !page.some((p) => p.lang && p.lang === s.lang));
   peek(all);
-  if (!all.length) return [loading || failure ? status() : h("div.empty", {}, h("strong", { textContent: T`Subtitr topilmadi` }), h("p.muted", { textContent: T`Videoni ijro ettirib, pleyerda CC (subtitr) tugmasini yoqing. U shu yerda o'zi paydo bo'ladi.` }), h("button.plain", { textContent: T`Qayta qidirish`, onclick: () => rescan().catch((e) => toast(e.message)) }))];
+  if (!all.length) return [loading || asking || failure ? status() : h("div.empty", {}, h("strong", { textContent: T`Subtitr topilmadi` }), h("p.muted", { textContent: T`Videoni ijro ettirib, pleyerda CC (subtitr) tugmasini yoqing. U shu yerda o'zi paydo bo'ladi.` }), h("button.plain", { textContent: T`Qayta qidirish`, onclick: () => rescan().catch((e) => toast(e.message)) }))];
   const favs = favSubs(all), rest = all.filter((s) => !favs.includes(s));
   const on = m.chosenSubs([...favs, ...rest], pick.subs, favs.length ? favs : all.slice(0, 1));
   const formats = pick.formats || settings.favSubs;
@@ -396,24 +437,25 @@ async function cues(s) {
   if (s.cues) return s.cues;
   const key = s.url || JSON.stringify([src.url, src.item, s.key]);
   if (!cueCache.has(key)) {
-    const text = s.url ? await fetchText(s.url) : info.page ? await playerSub(s) : (await ask("subs", { src, lang: s.lang, auto: s.auto })).text || "";
+    const text = s.url ? await fetchText(s.url) : info.page && !src.cookies ? await playerSub(s).catch(() => helperSub(s)) : await helperSub(s);
     const list = parse(text);
     if (!list.length) throw new Error("SUB:" + T`Bu subtitr bo'sh yoki formati noma'lum.`);
     cueCache.set(key, list);
   }
   return cueCache.get(key);
 }
+const helperSub = async (s) => (await ask("subs", { src: info?.quick || src, lang: s.lang, auto: s.auto })).text || "";
 /** Have YouTube's own player load the track, then read the request it made. */
 async function playerSub(s) {
-  const id = new URL(tab.url).searchParams.get("v");
-  const hit = () => found.find((f) => { const q = new URL(f.url).searchParams; return f.kind === "sub" && (!id || !q.get("v") || q.get("v") === id) && q.get("lang") === s.lang && !q.get("tlang") && (q.get("kind") === "asr") === s.auto; });
+  const id = new URL(tab.url).searchParams.get("v"), base = s.from || s; // a translation is asked for on top of its original
+  const hit = () => found.find((f) => { const q = new URL(f.url).searchParams; return f.kind === "sub" && (!id || !q.get("v") || q.get("v") === id) && q.get("lang") === base.lang && (q.get("tlang") || "") === (s.from ? s.lang : "") && (q.get("kind") === "asr") === base.auto; });
   const track = (args) => chrome.scripting.executeScript({ target: { tabId: tab.id }, world: "MAIN", args, func: (t) => {
     const p = document.querySelector("#movie_player, #shorts-player");
     p.loadModule("captions");
     p.setOption("captions", "track", t);
   } });
   if (!hit()) {
-    await track([{ languageCode: s.lang, ...(s.auto ? { kind: "asr" } : {}) }]);
+    await track([{ languageCode: base.lang, ...(base.auto ? { kind: "asr" } : {}), ...(s.from ? { translationLanguage: { languageCode: s.lang, languageName: s.name } } : {}) }]);
     for (let i = 0; i < 40 && !hit(); i++) await new Promise((r) => setTimeout(r, 250));
     track([{}]); // captions off again
   }
@@ -469,8 +511,8 @@ async function start(opts, label) {
   }
   const t = title();
   // The video of the open tab has other ways to it when the site refuses the helper. background.js picks them.
-  const fallback = src.url === tab?.url || !!src.auto;
-  await ask("download", { req: { src, label, title: t, fallback, page: tab?.url, tabId: tab?.id, height: opts.audioOnly ? 0 : Math.min(pick.video?.width || 0, pick.video?.height || 0), opts: { ...opts, title: opts.playlist ? "" : src.stream || fallback ? t : "" } } });
+  const source = info?.quick || src, fallback = source.url === tab?.url || !!source.auto;
+  await ask("download", { req: { src: source, label, title: t, fallback, page: tab?.url, tabId: tab?.id, height: opts.audioOnly ? 0 : Math.min(pick.video?.width || 0, pick.video?.height || 0), opts: { ...opts, title: opts.playlist ? "" : source.stream || fallback ? t : "" } } });
   view = "jobs";
   render();
 }
@@ -663,7 +705,7 @@ const trace = [];
 let last = null;
 function sample() { // runs inside the page
   const v = [...document.querySelectorAll("video")].filter((x) => x.videoWidth && !x.paused).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
-  return v ? { w: v.videoWidth, h: v.videoHeight, speed: v.playbackRate, t: v.currentTime, b: v.webkitVideoDecodedByteCount + v.webkitAudioDecodedByteCount } : null;
+  return v ? { w: v.videoWidth, h: v.videoHeight, speed: v.playbackRate, t: v.currentTime, d: Number.isFinite(v.duration) ? v.duration : 0, src: v.currentSrc, b: v.webkitVideoDecodedByteCount + v.webkitAudioDecodedByteCount } : null;
 }
 async function meter() {
   if (!/^https?:/.test(tab?.url)) return;
@@ -777,15 +819,25 @@ async function rescan() {
 async function open() {
   const before = run;
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  ({ found, jobs, settings } = await ask("state", { tabId: tab?.id }));
+  settings = await readSettings();
+  applyTheme();
+  const state = await ask("state", { tabId: tab?.id });
+  ({ found, jobs } = state);
+  // The files are newer than the running worker: restart the extension once, and it opens this window again.
+  if (state.build !== BUILD && localStorage.restarted !== BUILD && !jobs.some((j) => ["running", "post", "queued"].includes(j.state))) {
+    localStorage.restarted = BUILD;
+    await chrome.storage.local.set({ reopen: Date.now() });
+    return chrome.runtime.reload();
+  }
   if (settings.back === "image" && !picture) picture = (await chrome.storage.local.get("picture")).picture || "";
   applyTheme();
   trace.length = 0; last = null;
   if (!/^https?:/.test(tab?.url)) { src = info = failure = null; loading = false; $("url").value = ""; $("live").hidden = true; return render(); }
   live = [];
   peeked.clear();
-  await rescan();
+  meter(); // now, not a second later: its row pushes the tabs down
   if (run === before) load({ url: tab.url }, { auto: true }); // unless the user already entered a link
+  rescan(); // what it finds comes back as a "found" message
 }
 
 $("address").onsubmit = (e) => {
@@ -819,7 +871,7 @@ $("gear").onclick = async () => {
   renderSettings();
   arrive($("settings"), 0, 22);
   if (!installed.length) {
-    installed = (await chrome.fontSettings.getFontList()).map((f) => f.fontId).sort((a, b) => a.localeCompare(b));
+    installed = (await chrome.fontSettings?.getFontList() || []).map((f) => f.fontId).sort((a, b) => a.localeCompare(b));
     picture ||= (await chrome.storage.local.get("picture")).picture || "";
     renderSettings();
   }
@@ -858,12 +910,16 @@ function listen() {
     if (x.t === "found" && x.tabId === tab?.id) {
       found = x.found;
       renderSources();
+      glance();
       if (view === "subs" && !preview && document.activeElement?.type !== "search") render();
       if (failure && failure.fix !== "install" && src?.url === tab.url && streams().length) load(asSource(streams()[0], true));
     }
   });
   p.onDisconnect.addListener(() => setTimeout(listen, 500)); // the worker restarted
 }
+// Never fail in silence.
+addEventListener("error", (e) => { if (!/ResizeObserver/.test(e.message)) toast(e.message); });
+addEventListener("unhandledrejection", (e) => toast(String(e.reason?.message || e.reason)));
 listen();
 glass($("tabs"), $("foot"), $("setNav"));
 new ResizeObserver(() => $("view").style.setProperty("--foot", `${$("foot").offsetHeight}px`)).observe($("foot"));

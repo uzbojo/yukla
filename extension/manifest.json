@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "__MSG_name__",
   "short_name": "Yukla",
-  "version": "1.4.0",
+  "version": "1.4.2",
   "description": "__MSG_about__",
   "default_locale": "en",
   "minimum_chrome_version": "140",

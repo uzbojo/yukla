@@ -11,12 +11,12 @@ Windows'dagi Chrome, Edge va Brave uchun bepul extension. Video, audio va subtit
 3. `chrome://extensions` sahifasini oching va **Developer mode** ni yoqing.
 4. **Load unpacked** ni bosib, `extension` papkasini tanlang.
 
-Papkani keyin ko'chirsangiz, 2 va 4-qadamlarni takrorlang. O'chirish: `INSTALL.bat -Remove`, keyin extensionni brauzerdan olib tashlang.
+Yangilash uchun fayllarni almashtirib, `INSTALL.bat` ni qayta ishga tushiring: Yukla oynasini keyingi ochganingizda o'zi qayta ishga tushadi. Papkani keyin ko'chirsangiz, 2 va 4-qadamlarni takrorlang. O'chirish: `INSTALL.bat -Remove`, keyin extensionni brauzerdan olib tashlang.
 
 ## Foydalanish
 
 - **Alt+Y** oynani ochadi, **Alt+Shift+Y** sahifadagi videoni darhol eng yuqori sifatda yuklaydi. Sichqonchaning o'ng tugmasida ham shu buyruq bor.
-- **Video**: har bir sifatning eng yaxshi varianti yoki barchasi. MP4, MKV, WebM, MOV, qayta kodlashsiz. Kesish, video ichiga subtitr, audio tili, butun pleylist.
+- **Video**: barcha variantlar kodeki va bitreyti bilan yoki har bir sifatning faqat eng yaxshisi. YouTube'da va pleyeri oqimni yuklagan saytlarda ro'yxat darhol chiqadi. MP4, MKV, WebM, MOV, qayta kodlashsiz. Kesish, video ichiga subtitr, audio tili, butun pleylist.
 - **Audio**: asl holida, MP3 320k, M4A, Opus, FLAC, WAV.
 - **Subtitr**: SRT, VTT, matn, matn + vaqt, ASS, LRC, CSV, JSON. Sevimli tillar oldindan belgilanadi, yuklashdan oldin istalganini o'chirish yoki boshqasini yoqish mumkin. Ikki tilni bitta faylga birlashtirsa bo'ladi.
 - **Video ijro bo'layotganda**: kadrni saqlash, kichik oyna, ijro tezligi.
